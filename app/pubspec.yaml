@@ -1,0 +1,18 @@
+name: screenshot_triage
+description: On-device screenshot triage. Day 1 - scan core.
+publish_to: none
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  photo_manager: ^3.5.0
+  image: ^4.2.0
+  crypto: ^3.0.3
+  google_fonts: ^6.2.1
+
+flutter:
+  uses-material-design: true
