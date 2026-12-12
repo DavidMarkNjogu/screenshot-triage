@@ -1,0 +1,31 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - name: Create Android shell and overlay app files
+        run: |
+          flutter create --platforms android --project-name screenshot_triage tmp_app
+          cp app/pubspec.yaml tmp_app/pubspec.yaml
+          cp app/lib/main.dart tmp_app/lib/main.dart
+          sed -i '0,/<manifest[^>]*>/s//&\n<uses-permission android:name="android.permission.READ_MEDIA_IMAGES"\/>\n<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"\/>/' tmp_app/android/app/src/main/AndroidManifest.xml
+      - name: Build
+        working-directory: tmp_app
+        run: flutter pub get && flutter build apk --release
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Build ${{ github.run_number }}
+          files: tmp_app/build/app/outputs/flutter-apk/app-release.apk
