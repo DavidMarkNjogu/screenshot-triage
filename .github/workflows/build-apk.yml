@@ -20,9 +20,15 @@ jobs:
           cp app/pubspec.yaml tmp_app/pubspec.yaml
           cp app/lib/main.dart tmp_app/lib/main.dart
           sed -i '0,/<manifest[^>]*>/s//&\n<uses-permission android:name="android.permission.READ_MEDIA_IMAGES"\/>\n<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"\/>/' tmp_app/android/app/src/main/AndroidManifest.xml
+      - name: Add keep rules for unused ML Kit language models
+        run: |
+          echo '-dontwarn com.google.mlkit.vision.text.**' > tmp_app/android/app/proguard-rules.pro
+          F=tmp_app/android/app/build.gradle.kts
+          sed -i 's/signingConfig = signingConfigs.getByName("debug")/&\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")/' $F
+          grep -n proguardFiles $F
       - name: Build
         working-directory: tmp_app
-        run: flutter pub get && flutter build apk --release --no-shrink
+        run: flutter pub get && flutter build apk --release
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
