@@ -1,5 +1,5 @@
 name: screenshot_triage
-description: On-device screenshot triage. Day 1 - scan core.
+description: On-device screenshot triage. Day 2 - ledger and free triage.
 publish_to: none
 version: 0.1.0+1
 
@@ -12,6 +12,8 @@ dependencies:
   photo_manager: ^3.5.0
   image: ^4.2.0
   crypto: ^3.0.3
+  sqflite: ^2.3.0
+  google_mlkit_text_recognition: '>=0.13.0 <1.0.0'
   google_fonts: ^6.2.1
 
 flutter:
