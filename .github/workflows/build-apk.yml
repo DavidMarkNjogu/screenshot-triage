@@ -22,7 +22,7 @@ jobs:
           sed -i '0,/<manifest[^>]*>/s//&\n<uses-permission android:name="android.permission.READ_MEDIA_IMAGES"\/>\n<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"\/>/' tmp_app/android/app/src/main/AndroidManifest.xml
       - name: Build
         working-directory: tmp_app
-        run: flutter pub get && flutter build apk --release
+        run: flutter pub get && flutter build apk --release --no-shrink
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
