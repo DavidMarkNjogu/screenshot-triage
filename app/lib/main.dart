@@ -1,5 +1,8 @@
+import 'dart:typed_data';
+
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:image/image.dart' as img;
@@ -85,15 +88,69 @@ class Ledger {
   Future<void> open() async {
     db = await openDatabase(
       '${await getDatabasesPath()}/ledger.db',
-      version: 1,
+      version: 2,
       onCreate: (d, _) => d.execute(
-          'CREATE TABLE shots(id TEXT PRIMARY KEY, created INT, size INT, sha TEXT, dh INT, text TEXT, bucket TEXT, score INT, reason TEXT, dup_of TEXT, status TEXT)'),
+          'CREATE TABLE shots(id TEXT PRIMARY KEY, created INT, size INT, sha TEXT, dh INT, text TEXT, bucket TEXT, score INT, reason TEXT, dup_of TEXT, status TEXT, batch INT, title TEXT, deadline TEXT, link TEXT, action TEXT)'),
+      onUpgrade: (d, o, n) async {
+        if (o < 2) {
+          for (final c in ['batch INT', 'title TEXT', 'deadline TEXT', 'link TEXT', 'action TEXT']) {
+            await d.execute('ALTER TABLE shots ADD COLUMN $c');
+          }
+        }
+      },
     );
   }
 
   Future<Map<String, int>> counts() async {
     final r = await db.rawQuery('SELECT bucket, COUNT(*) c FROM shots GROUP BY bucket');
     return {for (final x in r) x['bucket'] as String: x['c'] as int};
+  }
+
+  Future<List<Map<String, Object?>>> q(String where, {String? order, int? limit}) =>
+      db.query('shots', where: where, orderBy: order, limit: limit);
+
+  Future<int> n(String where) async =>
+      Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM shots WHERE $where')) ?? 0;
+
+  Future<void> setBucket(String id, String b) =>
+      db.update('shots', {'bucket': b, 'status': 'reviewed'}, where: 'id=?', whereArgs: [id]);
+
+  static const _sendable = "bucket='keep' AND status IN ('auto','reviewed','sent')";
+
+  // Builds the text-only batch for Claude. Unconfirmed (sent) items come first so nothing is lost.
+  Future<(String, int, int)> exportBatch() async {
+    final rows = await q(_sendable, order: "CASE status WHEN 'sent' THEN 0 ELSE 1 END, created DESC", limit: 20);
+    if (rows.isEmpty) return ('', 0, 0);
+    final batch = ((Sqflite.firstIntValue(await db.rawQuery('SELECT MAX(batch) FROM shots')) ?? 0)) + 1;
+    final b = StringBuffer(
+        'Triage these screenshots (OCR text only, no images). Reply ONLY with one line per item, exactly: ID | title | deadline as YYYY-MM-DD or - | link or - | next action. No other text.\n\n');
+    for (final r in rows) {
+      final t = ((r['text'] as String?) ?? '').replaceAll(RegExp(r'\s+'), ' ').trim();
+      b.writeln('[${r['id']}] ${t.length > 350 ? t.substring(0, 350) : t}');
+      await db.update('shots', {'status': 'sent', 'batch': batch}, where: 'id=?', whereArgs: [r['id']]);
+    }
+    return (b.toString(), rows.length, batch);
+  }
+
+  Future<int> importResults(String s) async {
+    var n = 0;
+    final dre = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+    for (final line in s.split('\n')) {
+      final p = line.split('|').map((e) => e.trim()).toList();
+      if (p.length < 5) continue;
+      n += await db.update(
+          'shots',
+          {
+            'status': 'done',
+            'title': p[1],
+            'deadline': dre.hasMatch(p[2]) ? p[2] : null,
+            'link': p[3] == '-' ? null : p[3],
+            'action': p.sublist(4).join(' | '),
+          },
+          where: 'id=?',
+          whereArgs: [p[0].replaceAll(RegExp(r'[\[\]]'), '')]);
+    }
+    return n;
   }
 
   Future<int> total() async => Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM shots')) ?? 0;
@@ -108,7 +165,7 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> {
   final ledger = Ledger();
   Map<String, int> c = {};
-  int inLedger = 0, device = 0, processed = 0;
+  int inLedger = 0, device = 0, processed = 0, sent = 0, done = 0;
   bool ready = false, scanning = false;
   String? msg;
 
@@ -127,6 +184,8 @@ class _HomeState extends State<Home> {
   Future<void> _refresh() async {
     c = await ledger.counts();
     inLedger = await ledger.total();
+    sent = await ledger.n("status='sent'");
+    done = await ledger.n("status='done'");
     if (mounted) setState(() {});
   }
 
@@ -257,6 +316,23 @@ class _HomeState extends State<Home> {
     setState(() => scanning = false);
   }
 
+  void _snack(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+
+  Future<void> _export() async {
+    final (text, n, batch) = await ledger.exportBatch();
+    if (n == 0) return _snack('Nothing to send. Scan first, or review your Maybes.');
+    await Clipboard.setData(ClipboardData(text: text));
+    await _refresh();
+    _snack('Batch $batch copied ($n items). Paste it into Claude.');
+  }
+
+  Future<void> _import() async {
+    final d = await Clipboard.getData('text/plain');
+    final n = await ledger.importResults(d?.text ?? '');
+    await _refresh();
+    _snack(n == 0 ? 'No valid lines found. Copy Claude\'s reply first.' : '$n items added to your report.');
+  }
+
   @override
   Widget build(BuildContext context) {
     final head = GoogleFonts.fraunces(fontSize: 34, fontWeight: FontWeight.w600, color: const Color(0xFF16231E));
@@ -265,13 +341,12 @@ class _HomeState extends State<Home> {
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: ListView(
             children: [
               Text('Screenshot\nTriage', style: head),
               const SizedBox(height: 8),
-              const Text('Scans only your Screenshots folder. Nothing leaves this phone.'),
-              const SizedBox(height: 28),
+              const Text('Scans only your Screenshots folder. Nothing leaves this phone except the text you choose to copy.'),
+              const SizedBox(height: 24),
               if (ready) ...[
                 _row('Tracked in ledger', '$inLedger'),
                 if (newCount != null) _row('New this scan', '$processed / $newCount'),
@@ -280,16 +355,38 @@ class _HomeState extends State<Home> {
                 _row('Maybe (your eye)', '${c['maybe'] ?? 0}'),
                 _row('Toss', '${c['toss'] ?? 0}'),
                 _row('Duplicates', '${c['dup'] ?? 0}'),
+                _row('Sent, waiting for Claude', '${sent}'),
+                _row('In report', '${done}'),
                 if (scanning) const Padding(padding: EdgeInsets.only(top: 16), child: LinearProgressIndicator()),
               ],
               if (msg != null) Text(msg!),
-              const Spacer(),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: (scanning || !ready) ? null : _scan,
-                  child: const Padding(padding: EdgeInsets.all(14), child: Text('Scan new screenshots')),
-                ),
+              const SizedBox(height: 20),
+              FilledButton(
+                onPressed: (scanning || !ready) ? null : _scan,
+                child: const Padding(padding: EdgeInsets.all(12), child: Text('1. Scan new screenshots')),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton(
+                onPressed: !ready ? null : () async {
+                  await Navigator.push(context, MaterialPageRoute(builder: (_) => Review(ledger: ledger)));
+                  _refresh();
+                },
+                child: Padding(padding: const EdgeInsets.all(12), child: Text('2. Review maybes (${c['maybe'] ?? 0})')),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton(
+                onPressed: !ready ? null : _export,
+                child: const Padding(padding: EdgeInsets.all(12), child: Text('3. Copy next batch for Claude')),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton(
+                onPressed: !ready ? null : _import,
+                child: const Padding(padding: EdgeInsets.all(12), child: Text('4. Paste Claude\'s reply')),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton(
+                onPressed: !ready ? null : () => Navigator.push(context, MaterialPageRoute(builder: (_) => Report(ledger: ledger))),
+                child: const Padding(padding: EdgeInsets.all(12), child: Text('5. Open report')),
               ),
             ],
           ),
@@ -308,4 +405,108 @@ class _HomeState extends State<Home> {
           ],
         ),
       );
+}
+
+// ---------- Review the Maybe pile (zero tokens) ----------
+class Review extends StatefulWidget {
+  final Ledger ledger;
+  const Review({super.key, required this.ledger});
+  @override
+  State<Review> createState() => _ReviewState();
+}
+
+class _ReviewState extends State<Review> {
+  List<Map<String, Object?>> items = [];
+  int i = 0;
+  bool loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.ledger.q("bucket='maybe'", order: 'created DESC').then((r) => setState(() {
+          items = r;
+          loaded = true;
+        }));
+  }
+
+  Future<Uint8List?> _thumb(String id) async {
+    final a = await AssetEntity.fromId(id);
+    return a?.thumbnailDataWithSize(const ThumbnailSize(700, 900));
+  }
+
+  Future<void> _decide(String b) async {
+    await widget.ledger.setBucket(items[i]['id'] as String, b);
+    setState(() => i++);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!loaded) return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    if (i >= items.length) {
+      return Scaffold(appBar: AppBar(title: const Text('Maybes')), body: const Center(child: Text('All reviewed.')));
+    }
+    final r = items[i];
+    return Scaffold(
+      appBar: AppBar(title: Text('Maybe ${i + 1} of ${items.length}')),
+      body: Column(
+        children: [
+          Expanded(
+            child: FutureBuilder<Uint8List?>(
+              future: _thumb(r['id'] as String),
+              builder: (_, s) => s.data == null ? const Center(child: CircularProgressIndicator()) : Image.memory(s.data!, fit: BoxFit.contain),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Expanded(child: OutlinedButton(onPressed: () => _decide('toss'), child: const Padding(padding: EdgeInsets.all(14), child: Text('Toss')))),
+                const SizedBox(width: 12),
+                Expanded(child: FilledButton(onPressed: () => _decide('keep'), child: const Padding(padding: EdgeInsets.all(14), child: Text('Keep')))),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------- Report: sorted by deadline, expired archived ----------
+class Report extends StatelessWidget {
+  final Ledger ledger;
+  const Report({super.key, required this.ledger});
+
+  @override
+  Widget build(BuildContext context) {
+    final today = DateTime.now().toIso8601String().substring(0, 10);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Report')),
+      body: FutureBuilder<List<Map<String, Object?>>>(
+        future: ledger.q("status='done'", order: 'deadline IS NULL, deadline ASC'),
+        builder: (_, s) {
+          final all = s.data ?? [];
+          if (s.data == null) return const Center(child: CircularProgressIndicator());
+          if (all.isEmpty) return const Center(child: Text('Nothing yet. Paste Claude\'s reply first.'));
+          final live = all.where((r) => r['deadline'] == null || (r['deadline'] as String).compareTo(today) >= 0).toList();
+          final old = all.where((r) => !live.contains(r)).toList();
+          Widget tile(Map<String, Object?> r, {bool dim = false}) => ListTile(
+                title: Text('${r['title']}', style: TextStyle(color: dim ? Colors.black45 : null)),
+                subtitle: Text('${r['deadline'] ?? 'no deadline'}  |  ${r['action']}${r['link'] != null ? '\n${r['link']}' : ''}'),
+                isThreeLine: r['link'] != null,
+                onTap: r['link'] == null
+                    ? null
+                    : () {
+                        Clipboard.setData(ClipboardData(text: '${r['link']}'));
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Link copied')));
+                      },
+              );
+          return ListView(children: [
+            ...live.map(tile),
+            if (old.isNotEmpty) ExpansionTile(title: Text('Expired (${old.length})'), children: old.map((r) => tile(r, dim: true)).toList()),
+          ]);
+        },
+      ),
+    );
+  }
 }
