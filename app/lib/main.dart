@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -8,6 +9,7 @@ import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart
 import 'package:image/image.dart' as img;
 import 'package:photo_manager/photo_manager.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 void main() => runApp(const App());
 
@@ -88,10 +90,13 @@ class Ledger {
   Future<void> open() async {
     db = await openDatabase(
       '${await getDatabasesPath()}/ledger.db',
-      version: 2,
+      version: 3,
       onCreate: (d, _) => d.execute(
           'CREATE TABLE shots(id TEXT PRIMARY KEY, created INT, size INT, sha TEXT, dh INT, text TEXT, bucket TEXT, score INT, reason TEXT, dup_of TEXT, status TEXT, batch INT, title TEXT, deadline TEXT, link TEXT, action TEXT)'),
       onUpgrade: (d, o, n) async {
+        if (o < 3) {
+          await d.execute("DELETE FROM shots WHERE bucket='toss' AND (text IS NULL OR text='')");
+        }
         if (o < 2) {
           for (final c in ['batch INT', 'title TEXT', 'deadline TEXT', 'link TEXT', 'action TEXT']) {
             await d.execute('ALTER TABLE shots ADD COLUMN $c');
@@ -167,6 +172,11 @@ class _HomeState extends State<Home> {
   Map<String, int> c = {};
   int inLedger = 0, device = 0, processed = 0, sent = 0, done = 0;
   bool ready = false, scanning = false;
+  int limit = 100;
+  DateTime? since;
+  List<String> why = [];
+  String sample = 'none yet';
+  final sw = Stopwatch();
   String? msg;
 
   @override
@@ -184,6 +194,13 @@ class _HomeState extends State<Home> {
   Future<void> _refresh() async {
     c = await ledger.counts();
     inLedger = await ledger.total();
+    final w = await ledger.db.rawQuery("SELECT reason, COUNT(*) c FROM shots WHERE bucket IN ('toss','maybe') GROUP BY reason ORDER BY c DESC LIMIT 4");
+    why = w.map((r) => '${r['reason']}: ${r['c']}').toList();
+    final sm = await ledger.db.rawQuery("SELECT text FROM shots WHERE text != '' ORDER BY rowid DESC LIMIT 1");
+    if (sm.isNotEmpty) {
+      final t = (sm.first['text'] as String).replaceAll(RegExp(r'\s+'), ' ');
+      sample = t.length > 70 ? t.substring(0, 70) : t;
+    }
     sent = await ledger.n("status='sent'");
     done = await ledger.n("status='done'");
     if (mounted) setState(() {});
@@ -203,7 +220,14 @@ class _HomeState extends State<Home> {
       });
       return;
     }
-    final paths = await PhotoManager.getAssetPathList(type: RequestType.image);
+    WakelockPlus.enable();
+    sw
+      ..reset()
+      ..start();
+    final paths = await PhotoManager.getAssetPathList(
+      type: RequestType.image,
+      filterOption: FilterOptionGroup(orders: [OrderOption(type: OrderOptionType.createDate, asc: false)]),
+    );
     final shots = paths.where((p) => p.name.toLowerCase().contains('screenshot')).toList();
     if (shots.isEmpty) {
       setState(() {
@@ -228,11 +252,14 @@ class _HomeState extends State<Home> {
     final ocr = TextRecognizer();
     var batch = ledger.db.batch();
 
+    outer:
     for (final p in shots) {
       final n = await p.assetCountAsync;
       for (var page = 0; page * 200 < n; page++) {
         for (final a in await p.getAssetListPaged(page: page, size: 200)) {
+          if (since != null && a.createDateTime.isBefore(since!)) break outer;
           if (known.contains(a.id)) continue; // already tracked
+          if (processed >= limit) break outer;
           processed++;
           final row = <String, Object?>{
             'id': a.id,
@@ -262,17 +289,28 @@ class _HomeState extends State<Home> {
                 final thumb = await a.thumbnailDataWithSize(const ThumbnailSize(64, 64));
                 final im = thumb == null ? null : img.decodeImage(thumb);
                 final dh = im == null ? null : _dhash(im);
-                final f = await a.file;
                 var text = '';
-                if (f != null) {
-                  final res = await ocr.processImage(InputImage.fromFile(f));
-                  text = res.text;
+                String? ocrErr;
+                File? tmp;
+                try {
+                  var f = await a.file;
+                  if (f == null) {
+                    tmp = File('${Directory.systemTemp.path}/st_${a.id}.jpg');
+                    await tmp.writeAsBytes(bytes);
+                    f = tmp;
+                  }
+                  text = (await ocr.processImage(InputImage.fromFile(f))).text;
+                } catch (e) {
+                  final m = 'ocr error: ${e.toString().split('\n').first}';
+                  ocrErr = m.length > 90 ? m.substring(0, 90) : m;
+                } finally {
+                  if (tmp != null && await tmp.exists()) await tmp.delete();
                 }
                 final tok = _tokens(text);
                 String? dupOf;
                 if (dh != null) {
                   for (final k in kept) {
-                    if (k.dh != null && _hamming(k.dh!, dh) <= 4 && _jaccard(k.tok, tok) >= 0.8) {
+                    if (k.dh != null && _hamming(k.dh!, dh) <= 4 && tok.isNotEmpty && _jaccard(k.tok, tok) >= 0.8) {
                       dupOf = k.id;
                       break;
                     }
@@ -289,16 +327,18 @@ class _HomeState extends State<Home> {
                 } else {
                   final r = triage(text);
                   row
-                    ..['bucket'] = r.bucket
+                    ..['bucket'] = ocrErr != null ? 'maybe' : r.bucket
                     ..['score'] = r.score
-                    ..['reason'] = r.reason;
+                    ..['reason'] = ocrErr ?? r.reason;
                   shaSeen[sha] = a.id;
                   kept.add((id: a.id, dh: dh, tok: tok));
                 }
               }
             }
-          } catch (_) {
-            row['reason'] = 'unreadable';
+          } catch (e) {
+            final m = 'error: ${e.toString().split('\n').first}';
+            row['reason'] = m.length > 90 ? m.substring(0, 90) : m;
+            row['bucket'] = 'maybe';
           }
           batch.insert('shots', row, conflictAlgorithm: ConflictAlgorithm.ignore);
           if (processed % 25 == 0) {
@@ -311,6 +351,8 @@ class _HomeState extends State<Home> {
       }
     }
     await batch.commit(noResult: true);
+    WakelockPlus.disable();
+    sw.stop();
     await ocr.close();
     await _refresh();
     setState(() => scanning = false);
@@ -336,7 +378,7 @@ class _HomeState extends State<Home> {
   @override
   Widget build(BuildContext context) {
     final head = GoogleFonts.fraunces(fontSize: 34, fontWeight: FontWeight.w600, color: const Color(0xFF16231E));
-    final newCount = scanning ? (device - inLedger).clamp(0, 1 << 30) : null;
+    final newCount = scanning ? (device - inLedger).clamp(0, limit) : null;
     return Scaffold(
       body: SafeArea(
         child: Padding(
@@ -350,6 +392,7 @@ class _HomeState extends State<Home> {
               if (ready) ...[
                 _row('Tracked in ledger', '$inLedger'),
                 if (newCount != null) _row('New this scan', '$processed / $newCount'),
+                if (scanning && sw.elapsedMilliseconds > 5000) _row('Speed', '${(processed * 60000 / sw.elapsedMilliseconds).round()} per min'),
                 const Divider(height: 28),
                 _row('Keep', '${c['keep'] ?? 0}', big: true),
                 _row('Maybe (your eye)', '${c['maybe'] ?? 0}'),
@@ -357,10 +400,30 @@ class _HomeState extends State<Home> {
                 _row('Duplicates', '${c['dup'] ?? 0}'),
                 _row('Sent, waiting for Claude', '${sent}'),
                 _row('In report', '${done}'),
+                if (why.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Why toss/maybe: ${why.join('  |  ')}', style: const TextStyle(fontSize: 13))),
+                Padding(padding: const EdgeInsets.only(top: 4), child: Text('OCR sample: $sample', style: const TextStyle(fontSize: 13))),
                 if (scanning) const Padding(padding: EdgeInsets.only(top: 16), child: LinearProgressIndicator()),
               ],
               if (msg != null) Text(msg!),
               const SizedBox(height: 20),
+              Wrap(spacing: 8, children: [
+                for (final v in [100, 300, 1000, 1 << 30])
+                  ChoiceChip(
+                    label: Text(v > 100000 ? 'All' : 'Newest $v'),
+                    selected: limit == v,
+                    onSelected: scanning ? null : (_) => setState(() => limit = v),
+                  ),
+                ActionChip(
+                  label: Text(since == null ? 'Any date' : 'Since ${since!.toIso8601String().substring(0, 10)}'),
+                  onPressed: scanning
+                      ? null
+                      : () async {
+                          final d = await showDatePicker(context: context, initialDate: DateTime.now(), firstDate: DateTime(2018), lastDate: DateTime.now());
+                          setState(() => since = d);
+                        },
+                ),
+              ]),
+              const SizedBox(height: 10),
               FilledButton(
                 onPressed: (scanning || !ready) ? null : _scan,
                 child: const Padding(padding: EdgeInsets.all(12), child: Text('1. Scan new screenshots')),
