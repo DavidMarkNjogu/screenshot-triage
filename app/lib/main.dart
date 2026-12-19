@@ -254,7 +254,6 @@ class _HomeState extends State<Home> {
     await FlutterForegroundTask.requestNotificationPermission();
     await FlutterForegroundTask.startService(
       serviceId: 256,
-      serviceTypes: [ForegroundServiceTypes.dataSync],
       notificationTitle: 'Screenshot Triage',
       notificationText: 'Starting scan...',
       callback: startCallback,
