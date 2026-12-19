@@ -1,8 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:ota_update/ota_update.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
@@ -10,6 +13,20 @@ import 'package:image/image.dart' as img;
 import 'package:photo_manager/photo_manager.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+
+const kBuild = int.fromEnvironment('BUILD');
+
+@pragma('vm:entry-point')
+void startCallback() => FlutterForegroundTask.setTaskHandler(_KeepAlive());
+
+class _KeepAlive extends TaskHandler {
+  @override
+  Future<void> onStart(DateTime timestamp, TaskStarter starter) async {}
+  @override
+  void onRepeatEvent(DateTime timestamp) {}
+  @override
+  Future<void> onDestroy(DateTime timestamp) async {}
+}
 
 void main() => runApp(const App());
 
@@ -177,6 +194,8 @@ class _HomeState extends State<Home> {
   List<String> why = [];
   String sample = 'none yet';
   final sw = Stopwatch();
+  int? latestBuild;
+  String? updateUrl, updateStatus;
   String? msg;
 
   @override
@@ -187,8 +206,19 @@ class _HomeState extends State<Home> {
 
   Future<void> _init() async {
     await ledger.open();
+    FlutterForegroundTask.init(
+      androidNotificationOptions: AndroidNotificationOptions(
+        channelId: 'scan',
+        channelName: 'Screenshot scan',
+        channelImportance: NotificationChannelImportance.LOW,
+        priority: NotificationPriority.LOW,
+      ),
+      iosNotificationOptions: const IOSNotificationOptions(),
+      foregroundTaskOptions: ForegroundTaskOptions(eventAction: ForegroundTaskEventAction.nothing(), allowWakeLock: true),
+    );
     await _refresh();
     setState(() => ready = true);
+    _checkUpdate();
   }
 
   Future<void> _refresh() async {
@@ -221,6 +251,14 @@ class _HomeState extends State<Home> {
       return;
     }
     WakelockPlus.enable();
+    await FlutterForegroundTask.requestNotificationPermission();
+    await FlutterForegroundTask.startService(
+      serviceId: 256,
+      serviceTypes: [ForegroundServiceTypes.dataSync],
+      notificationTitle: 'Screenshot Triage',
+      notificationText: 'Starting scan...',
+      callback: startCallback,
+    );
     sw
       ..reset()
       ..start();
@@ -300,6 +338,15 @@ class _HomeState extends State<Home> {
                     f = tmp;
                   }
                   text = (await ocr.processImage(InputImage.fromFile(f))).text;
+                  if (text.trim().isEmpty) {
+                    final big = await a.thumbnailDataWithSize(const ThumbnailSize(1080, 2400));
+                    if (big != null) {
+                      if (tmp != null && await tmp.exists()) await tmp.delete();
+                      tmp = File('${Directory.systemTemp.path}/st_${a.id}_b.jpg');
+                      await tmp.writeAsBytes(big);
+                      text = (await ocr.processImage(InputImage.fromFile(tmp))).text;
+                    }
+                  }
                 } catch (e) {
                   final m = 'ocr error: ${e.toString().split('\n').first}';
                   ocrErr = m.length > 90 ? m.substring(0, 90) : m;
@@ -344,6 +391,7 @@ class _HomeState extends State<Home> {
           if (processed % 25 == 0) {
             await batch.commit(noResult: true); // progress saved every 25
             batch = ledger.db.batch();
+            FlutterForegroundTask.updateService(notificationText: 'Scanned $processed new screenshots');
             await _refresh();
             await Future<void>.delayed(Duration.zero);
           }
@@ -352,10 +400,41 @@ class _HomeState extends State<Home> {
     }
     await batch.commit(noResult: true);
     WakelockPlus.disable();
+    FlutterForegroundTask.stopService();
     sw.stop();
     await ocr.close();
     await _refresh();
     setState(() => scanning = false);
+  }
+
+  Future<void> _checkUpdate() async {
+    try {
+      final c = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+      final req = await c.getUrl(Uri.parse('https://api.github.com/repos/DavidMarkNjogu/screenshot-triage/releases/latest'));
+      req.headers.set('User-Agent', 'screenshot-triage');
+      final res = await req.close();
+      final j = jsonDecode(await res.transform(utf8.decoder).join()) as Map<String, dynamic>;
+      final n = int.tryParse((j['tag_name'] as String).replaceFirst('build-', ''));
+      final assets = j['assets'] as List;
+      c.close();
+      if (n != null && n > kBuild && assets.isNotEmpty && mounted) {
+        setState(() {
+          latestBuild = n;
+          updateUrl = assets.first['browser_download_url'] as String;
+        });
+      }
+    } catch (_) {}
+  }
+
+  void _update() {
+    OtaUpdate().execute(updateUrl!, destinationFilename: 'screenshot_triage.apk').listen(
+      (e) => setState(() => updateStatus = e.status == OtaStatus.DOWNLOADING
+          ? 'Downloading ${e.value}%'
+          : e.status == OtaStatus.INSTALLING
+              ? 'Opening installer...'
+              : e.status.name),
+      onError: (_) => setState(() => updateStatus = 'Update failed. Tap to retry.'),
+    );
   }
 
   void _snack(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
@@ -388,6 +467,16 @@ class _HomeState extends State<Home> {
               Text('Screenshot\nTriage', style: head),
               const SizedBox(height: 8),
               const Text('Scans only your Screenshots folder. Nothing leaves this phone except the text you choose to copy.'),
+              Text('Build $kBuild', style: const TextStyle(fontSize: 12, color: Colors.black45)),
+              if (updateUrl != null)
+                Card(
+                  margin: const EdgeInsets.only(top: 12),
+                  child: ListTile(
+                    title: Text('Update available (build $latestBuild)'),
+                    subtitle: Text(updateStatus ?? 'Your data stays. Tap Update, then Install.'),
+                    trailing: FilledButton(onPressed: updateStatus == null || updateStatus!.startsWith('Update failed') ? _update : null, child: const Text('Update')),
+                  ),
+                ),
               const SizedBox(height: 24),
               if (ready) ...[
                 _row('Tracked in ledger', '$inLedger'),

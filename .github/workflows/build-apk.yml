@@ -5,6 +5,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+env:
+  KS_PASS: ${{ secrets.KS_PASS }}
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -19,17 +21,13 @@ jobs:
           flutter create --platforms android --project-name screenshot_triage tmp_app
           cp app/pubspec.yaml tmp_app/pubspec.yaml
           cp app/lib/main.dart tmp_app/lib/main.dart
-          sed -i '0,/<manifest[^>]*>/s//&\n<uses-permission android:name="android.permission.READ_MEDIA_IMAGES"\/>\n<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"\/>/' tmp_app/android/app/src/main/AndroidManifest.xml
-      - name: Add keep rules for unused ML Kit language models
-        run: |
-          echo '-dontwarn com.google.mlkit.vision.text.**' > tmp_app/android/app/proguard-rules.pro
-          F=tmp_app/android/app/build.gradle.kts
-          sed -i 's/signingConfig = signingConfigs.getByName("debug")/&\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")/' $F
-          grep -n proguardFiles $F
+          python3 tools/patch_android.py tmp_app
+          if [ -n "$KS_PASS" ]; then openssl enc -d -aes-256-cbc -pbkdf2 -in tools/upload.jks.enc -out tmp_app/android/app/upload.jks -pass env:KS_PASS; fi
       - name: Build
         working-directory: tmp_app
-        run: flutter pub get && flutter build apk --release
-      - name: Publish release
+        run: flutter pub get && flutter build apk --release --dart-define=BUILD=${{ github.run_number }}
+      - name: Publish release (only when signed with the permanent key)
+        if: ${{ env.KS_PASS != '' }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
