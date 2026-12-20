@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -107,10 +108,16 @@ class Ledger {
   Future<void> open() async {
     db = await openDatabase(
       '${await getDatabasesPath()}/ledger.db',
-      version: 3,
-      onCreate: (d, _) => d.execute(
-          'CREATE TABLE shots(id TEXT PRIMARY KEY, created INT, size INT, sha TEXT, dh INT, text TEXT, bucket TEXT, score INT, reason TEXT, dup_of TEXT, status TEXT, batch INT, title TEXT, deadline TEXT, link TEXT, action TEXT)'),
+      version: 4,
+      onCreate: (d, _) async {
+        await d.execute('CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)');
+        await d.execute(
+          'CREATE TABLE shots(id TEXT PRIMARY KEY, created INT, size INT, sha TEXT, dh INT, text TEXT, bucket TEXT, score INT, reason TEXT, dup_of TEXT, status TEXT, batch INT, title TEXT, deadline TEXT, link TEXT, action TEXT)');
+      },
       onUpgrade: (d, o, n) async {
+        if (o < 4) {
+          await d.execute('CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)');
+        }
         if (o < 3) {
           await d.execute("DELETE FROM shots WHERE bucket='toss' AND (text IS NULL OR text='')");
         }
@@ -175,6 +182,16 @@ class Ledger {
     return n;
   }
 
+  Future<String> syncKey() async {
+    final r = await db.query('meta', where: "k='sync_key'");
+    if (r.isNotEmpty) return r.first['v'] as String;
+    final rnd = Random.secure();
+    const cs = 'abcdefghijkmnpqrstuvwxyz23456789';
+    final k = List.generate(24, (_) => cs[rnd.nextInt(cs.length)]).join();
+    await db.insert('meta', {'k': 'sync_key', 'v': k});
+    return k;
+  }
+
   Future<int> total() async => Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM shots')) ?? 0;
 }
 
@@ -194,6 +211,10 @@ class _HomeState extends State<Home> {
   List<String> why = [];
   String sample = 'none yet';
   final sw = Stopwatch();
+  String? syncKey;
+  String syncMsg = '';
+  static const _sbUrl = 'https://lubphoqdqxzvvoeinqmq.supabase.co';
+  static const _sbKey = 'sb_publishable_xgYfCxGTyzMH29A0mbMwtw_68spqdei';
   int? latestBuild;
   String? updateUrl, updateStatus;
   String? msg;
@@ -206,6 +227,7 @@ class _HomeState extends State<Home> {
 
   Future<void> _init() async {
     await ledger.open();
+    syncKey = await ledger.syncKey();
     FlutterForegroundTask.init(
       androidNotificationOptions: AndroidNotificationOptions(
         channelId: 'scan',
@@ -406,6 +428,34 @@ class _HomeState extends State<Home> {
     setState(() => scanning = false);
   }
 
+  Future<void> _sync() async {
+    setState(() => syncMsg = 'Syncing...');
+    try {
+      final key = syncKey ??= await ledger.syncKey();
+      final rows = await ledger.q("status='done'");
+      final items = rows
+          .map((r) => {'id': r['id'], 'title': r['title'], 'deadline': r['deadline'] ?? '', 'link': r['link'], 'action': r['action'], 'bucket': r['bucket']})
+          .toList();
+      final body = jsonEncode({
+        'p_key': key,
+        'p_items': items,
+        'p_counts': {...c, 'tracked': inLedger, 'sent': sent, 'done': done},
+      });
+      final cl = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+      final req = await cl.postUrl(Uri.parse('$_sbUrl/rest/v1/rpc/st_sync'));
+      req.headers
+        ..set('apikey', _sbKey)
+        ..set('Content-Type', 'application/json');
+      req.add(utf8.encode(body));
+      final res = await req.close();
+      await res.drain<void>();
+      cl.close();
+      setState(() => syncMsg = res.statusCode == 200 ? 'Synced ${items.length} items to the web report.' : 'Sync failed (${res.statusCode}).');
+    } catch (_) {
+      setState(() => syncMsg = 'Sync failed. Check your connection.');
+    }
+  }
+
   Future<void> _checkUpdate() async {
     try {
       final c = HttpClient()..connectionTimeout = const Duration(seconds: 8);
@@ -450,6 +500,7 @@ class _HomeState extends State<Home> {
     final d = await Clipboard.getData('text/plain');
     final n = await ledger.importResults(d?.text ?? '');
     await _refresh();
+    if (n > 0) _sync();
     _snack(n == 0 ? 'No valid lines found. Copy Claude\'s reply first.' : '$n items added to your report.');
   }
 
@@ -539,6 +590,22 @@ class _HomeState extends State<Home> {
                 onPressed: !ready ? null : () => Navigator.push(context, MaterialPageRoute(builder: (_) => Report(ledger: ledger))),
                 child: const Padding(padding: EdgeInsets.all(12), child: Text('5. Open report')),
               ),
+              const SizedBox(height: 10),
+              OutlinedButton(
+                onPressed: !ready ? null : _sync,
+                child: const Padding(padding: EdgeInsets.all(12), child: Text('6. Sync report to web')),
+              ),
+              if (syncMsg.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text(syncMsg)),
+              if (syncKey != null)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Web sync key (tap to copy)'),
+                  subtitle: Text(syncKey!),
+                  onTap: () {
+                    Clipboard.setData(ClipboardData(text: syncKey!));
+                    _snack('Key copied');
+                  },
+                ),
             ],
           ),
         ),

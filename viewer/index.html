@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Screenshot Triage Report</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500&family=Fraunces:wght@600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f6f2ea;--ink:#16231e;--mute:#5c6b64;--card:#fffdf8;--line:#ddd6c8;--accent:#1f5c4a}
+@media (prefers-color-scheme:dark){:root{--bg:#121a17;--ink:#eef2ee;--mute:#9fb0a8;--card:#1a2420;--line:#2c3a34;--accent:#6fd1b1}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:'DM Sans',sans-serif;line-height:1.5}
+main{max-width:760px;margin:0 auto;padding:24px 16px 64px}
+h1{font-family:'Fraunces',serif;font-size:2rem;margin:8px 0 4px}
+p.sub{color:var(--mute);margin:0 0 20px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px}
+input{flex:1;min-width:200px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);font:inherit}
+button{padding:12px 18px;border:0;border-radius:10px;background:var(--accent);color:#fff;font:inherit;font-weight:500;cursor:pointer}
+@media (prefers-color-scheme:dark){button{color:#10201a}}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin-bottom:24px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+.tile b{display:block;font-family:'Fraunces',serif;font-size:1.6rem}
+.tile span{color:var(--mute);font-size:.85rem}
+.item{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:10px}
+.item h3{margin:0 0 4px;font-size:1.05rem}
+.meta{color:var(--mute);font-size:.9rem}
+.due{display:inline-block;padding:2px 8px;border-radius:999px;border:1px solid var(--accent);color:var(--accent);font-size:.8rem;margin-right:6px}
+a{color:var(--accent);word-break:break-all}
+details summary{cursor:pointer;color:var(--mute);margin:16px 0 8px}
+.dim{opacity:.6}
+#msg{color:var(--mute);margin-bottom:12px}
+</style>
+</head>
+<body>
+<main>
+<h1>Screenshot Triage</h1>
+<p class="sub">Your report, synced from the phone. Images never leave the phone.</p>
+<div class="row">
+<input id="key" placeholder="Paste your web sync key" autocomplete="off">
+<button id="go">Load report</button>
+</div>
+<div id="msg"></div>
+<div id="tiles" class="tiles"></div>
+<div id="list"></div>
+</main>
+<script>
+const URL_='https://lubphoqdqxzvvoeinqmq.supabase.co/rest/v1/rpc/st_get';
+const APIKEY='sb_publishable_xgYfCxGTyzMH29A0mbMwtw_68spqdei';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let saved='';try{saved=localStorage.getItem('st_key')||''}catch(e){}
+$('key').value=saved;
+const safeLink=u=>/^https?:\/\//i.test(u||'')?u:'';
+function card(i,dim){
+  const l=safeLink(i.link);
+  return `<div class="item ${dim?'dim':''}"><h3>${esc(i.title)}</h3><div class="meta"><span class="due">${esc(i.deadline||'no deadline')}</span>${esc(i.action)}</div>${l?`<div class="meta"><a href="${esc(l)}" target="_blank" rel="noopener noreferrer">${esc(l)}</a></div>`:''}</div>`;
+}
+async function load(){
+  const key=$('key').value.trim();
+  if(key.length<20){$('msg').textContent='Paste the full key from the app.';return}
+  try{localStorage.setItem('st_key',key)}catch(e){}
+  $('msg').textContent='Loading...';
+  try{
+    const r=await fetch(URL_,{method:'POST',headers:{apikey:APIKEY,'Content-Type':'application/json'},body:JSON.stringify({p_key:key})});
+    if(!r.ok)throw new Error(r.status);
+    const d=await r.json();
+    const c=d.counts||{};
+    $('tiles').innerHTML=[['Keep',c.keep],['Maybe',c.maybe],['Toss',c.toss],['Duplicates',c.dup],['In report',c.done]].map(([k,v])=>`<div class="tile"><b>${v??0}</b><span>${k}</span></div>`).join('');
+    const today=new Date().toISOString().slice(0,10);
+    const items=d.items||[];
+    const live=items.filter(i=>!i.deadline||i.deadline>=today);
+    const old=items.filter(i=>i.deadline&&i.deadline<today);
+    $('list').innerHTML=(live.map(i=>card(i,false)).join('')||'<p class="meta">Nothing in the report yet.</p>')+(old.length?`<details><summary>Expired (${old.length})</summary>${old.map(i=>card(i,true)).join('')}</details>`:'');
+    $('msg').textContent=d.updated_at?'Last synced '+new Date(d.updated_at).toLocaleString():'No sync yet for this key.';
+  }catch(e){$('msg').textContent='Could not load. Check the key and your connection.'}
+}
+$('go').onclick=load;
+$('key').addEventListener('keydown',e=>{if(e.key==='Enter')load()});
+if(saved)load();
+</script>
+</body>
+</html>
