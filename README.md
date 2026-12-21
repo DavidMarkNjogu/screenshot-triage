@@ -1,8 +1,12 @@
 # Screenshot Triage
 
+**[Download the latest app (APK)](https://github.com/DavidMarkNjogu/screenshot-triage/releases/latest/download/app-release.apk)**
+
+Tap the link on your phone, then tap Install when Android asks. Once the app is installed, it updates itself from inside the app.
+
 On-device Android app that scans only the Screenshots folder, keeps a persistent ledger of what it has seen, removes duplicates and sorts the rest into Keep / Maybe / Toss with free on-device OCR and keyword rules. No AI tokens are used.
 
-Install: open the latest build under Releases and install `app-release.apk`. The build is made by GitHub Actions on every push to `main`.
+Builds are made by GitHub Actions on every push to `main`.
 
 ## Web report
 
