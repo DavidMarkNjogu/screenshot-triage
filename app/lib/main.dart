@@ -192,6 +192,10 @@ class Ledger {
     return k;
   }
 
+  Future<int> resetAll() => db.delete('shots');
+
+  Future<int> clearErrors() => db.delete('shots', where: "reason LIKE '%error%'");
+
   Future<int> total() async => Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM shots')) ?? 0;
 }
 
@@ -428,6 +432,24 @@ class _HomeState extends State<Home> {
     setState(() => scanning = false);
   }
 
+  Future<void> _confirm(String q, Future<Object?> Function() act) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        content: Text(q),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('Yes')),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await act();
+      await _refresh();
+      _snack('Done.');
+    }
+  }
+
   Future<void> _sync() async {
     setState(() => syncMsg = 'Syncing...');
     try {
@@ -606,6 +628,21 @@ class _HomeState extends State<Home> {
                     _snack('Key copied');
                   },
                 ),
+              const SizedBox(height: 12),
+              Row(children: [
+                Expanded(
+                  child: TextButton(
+                    onPressed: (!ready || scanning) ? null : () => _confirm('Re-scan the items that failed OCR? Their results are cleared so the next scan reads them again.', () => ledger.clearErrors()),
+                    child: const Text('Re-scan errors'),
+                  ),
+                ),
+                Expanded(
+                  child: TextButton(
+                    onPressed: (!ready || scanning) ? null : () => _confirm('Reset the ledger? All scan results and your report are erased from this phone. Your screenshots are not touched.', () => ledger.resetAll()),
+                    child: const Text('Reset ledger'),
+                  ),
+                ),
+              ]),
             ],
           ),
         ),
