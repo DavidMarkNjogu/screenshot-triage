@@ -370,7 +370,7 @@ class _HomeState extends State<Home> {
                   }
                 } catch (e) {
                   final m = 'ocr error: ${e.toString().split('\n').first}';
-                  ocrErr = m.length > 90 ? m.substring(0, 90) : m;
+                  ocrErr = m.length > 240 ? m.substring(0, 240) : m;
                 } finally {
                   if (tmp != null && await tmp.exists()) await tmp.delete();
                 }

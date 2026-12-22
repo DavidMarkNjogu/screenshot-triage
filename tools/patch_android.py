@@ -23,7 +23,7 @@ if signed:
             '                keyAlias = "upload"\n'
             '                keyPassword = System.getenv("KS_PASS")\n'
             '            }')
-t = t.replace(old, sign + '\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")')
+t = t.replace(old, sign + '\n            isMinifyEnabled = false\n            isShrinkResources = false')
 assert 'compileOptions {' in t, 'compileOptions anchor not found'
 t = t.replace('compileOptions {', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true', 1)
 t += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
