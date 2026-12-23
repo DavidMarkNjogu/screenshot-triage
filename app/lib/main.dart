@@ -29,6 +29,24 @@ class _KeepAlive extends TaskHandler {
   Future<void> onDestroy(DateTime timestamp) async {}
 }
 
+const kGreen = Color(0xFF1F5C4A);
+const kRed = Color(0xFFA3341F);
+ButtonStyle _solid(Color c) => FilledButton.styleFrom(backgroundColor: c, foregroundColor: Colors.white);
+
+final _thumbs = <String, Future<Uint8List?>>{};
+Future<Uint8List?> thumb(String id, [int w = 700, int h = 1200]) {
+  if (_thumbs.length > 150) _thumbs.clear();
+  return _thumbs['$id/$w'] ??= AssetEntity.fromId(id).then((a) async => a?.thumbnailDataWithSize(ThumbnailSize(w, h)));
+}
+
+Widget shot(String id, {BoxFit fit = BoxFit.contain, int w = 700, int h = 1200}) => FutureBuilder<Uint8List?>(
+      key: ValueKey('$id/$w'),
+      future: thumb(id, w, h),
+      builder: (_, s) => s.data != null
+          ? Image.memory(s.data!, fit: fit, gaplessPlayback: true)
+          : Center(child: s.connectionState == ConnectionState.done ? const Icon(Icons.broken_image_outlined) : const CircularProgressIndicator()),
+    );
+
 void main() => runApp(const App());
 
 class App extends StatelessWidget {
@@ -541,7 +559,7 @@ class _HomeState extends State<Home> {
         content: Text('Toss ${ids.length} maybes? $safe with links, dates, amounts, codes or opportunity words stay for you to review. Nothing is deleted from your phone.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('Toss')),
+          FilledButton(style: _solid(kRed), onPressed: () => Navigator.pop(d, true), child: const Text('Toss')),
         ],
       ),
     );
@@ -652,14 +670,15 @@ class _HomeState extends State<Home> {
               ),
               const SizedBox(height: 10),
               Row(children: [
-                Expanded(child: TextButton(onPressed: (!ready || scanning) ? null : _tossRest, child: const Text('Toss the rest'))),
+                Expanded(child: FilledButton(style: _solid(kRed), onPressed: (!ready || scanning) ? null : _tossRest, child: const Text('Toss the rest'))),
+                const SizedBox(width: 10),
                 Expanded(
-                  child: TextButton(
+                  child: OutlinedButton(
                     onPressed: !ready ? null : () async {
-                      await Navigator.push(context, MaterialPageRoute(builder: (_) => Tossed(ledger: ledger)));
+                      await Navigator.push(context, MaterialPageRoute(builder: (_) => Browse(ledger: ledger)));
                       _refresh();
                     },
-                    child: const Text('Search tossed'),
+                    child: const Text('Search all'),
                   ),
                 ),
               ]),
@@ -697,13 +716,15 @@ class _HomeState extends State<Home> {
               const SizedBox(height: 12),
               Row(children: [
                 Expanded(
-                  child: TextButton(
+                  child: OutlinedButton(
                     onPressed: (!ready || scanning) ? null : () => _confirm('Re-scan the items that failed OCR? Their results are cleared so the next scan reads them again.', () => ledger.clearErrors()),
                     child: const Text('Re-scan errors'),
                   ),
                 ),
+                const SizedBox(width: 10),
                 Expanded(
-                  child: TextButton(
+                  child: FilledButton(
+                    style: _solid(kRed),
                     onPressed: (!ready || scanning) ? null : () => _confirm('Reset the ledger? All scan results and your report are erased from this phone. Your screenshots are not touched.', () => ledger.resetAll()),
                     child: const Text('Reset ledger'),
                   ),
@@ -750,31 +771,27 @@ class _ReviewState extends State<Review> {
         }));
   }
 
-  Future<Uint8List?> _thumb(String id) async {
-    final a = await AssetEntity.fromId(id);
-    return a?.thumbnailDataWithSize(const ThumbnailSize(700, 900));
-  }
+  var card = GlobalKey<SwipeCardState>();
 
   Future<void> _decide(String b) async {
     final id = items[i]['id'] as String;
-    setState(() => i++); // first, so a swiped card leaves the tree at once
+    setState(() {
+      i++;
+      card = GlobalKey<SwipeCardState>();
+    });
     await widget.ledger.setBucket(id, b);
   }
 
   Future<void> _undo() async {
     final r = items[i - 1];
     await widget.ledger.restore(r['id'] as String, r['bucket'], r['status']);
-    setState(() => i--);
+    setState(() {
+      i--;
+      card = GlobalKey<SwipeCardState>();
+    });
   }
 
   List<Widget> get _actions => [if (i > 0) IconButton(onPressed: _undo, tooltip: 'Undo', icon: const Icon(Icons.undo))];
-
-  Widget _swipeBg(String label, Color color, Alignment side) => Container(
-        color: color,
-        alignment: side,
-        padding: const EdgeInsets.all(24),
-        child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 22)),
-      );
 
   @override
   Widget build(BuildContext context) {
@@ -788,30 +805,23 @@ class _ReviewState extends State<Review> {
       body: Column(
         children: [
           Expanded(
-            child: Dismissible(
-              key: ValueKey(r['id']),
-              background: _swipeBg('Keep', const Color(0xFF1F5C4A), Alignment.centerLeft),
-              secondaryBackground: _swipeBg('Toss', const Color(0xFF8C3B2E), Alignment.centerRight),
-              onDismissed: (d) => _decide(d == DismissDirection.startToEnd ? 'keep' : 'toss'),
-              child: Container(
-                color: const Color(0xFFF6F2EA),
-                width: double.infinity,
-                height: double.infinity,
-                child: FutureBuilder<Uint8List?>(
-                  key: ValueKey(r['id']),
-                  future: _thumb(r['id'] as String),
-                  builder: (_, s) => s.data == null ? const Center(child: CircularProgressIndicator()) : Image.memory(s.data!, fit: BoxFit.contain),
-                ),
-              ),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                for (var k = i + 2; k > i + 1; k--)
+                  if (k < items.length) Offstage(child: shot(items[k]['id'] as String)), // preload
+                if (i + 1 < items.length) shot(items[i + 1]['id'] as String),
+                SwipeCard(key: card, onDone: _decide, child: shot(r['id'] as String)),
+              ],
             ),
           ),
           Padding(
             padding: const EdgeInsets.all(16),
             child: Row(
               children: [
-                Expanded(child: OutlinedButton(onPressed: () => _decide('toss'), child: const Padding(padding: EdgeInsets.all(14), child: Text('Toss')))),
+                Expanded(child: FilledButton(style: _solid(kRed), onPressed: () => card.currentState?.fling('toss'), child: const Padding(padding: EdgeInsets.all(14), child: Text('Toss')))),
                 const SizedBox(width: 12),
-                Expanded(child: FilledButton(onPressed: () => _decide('keep'), child: const Padding(padding: EdgeInsets.all(14), child: Text('Keep')))),
+                Expanded(child: FilledButton(style: _solid(kGreen), onPressed: () => card.currentState?.fling('keep'), child: const Padding(padding: EdgeInsets.all(14), child: Text('Keep')))),
               ],
             ),
           ),
@@ -821,17 +831,103 @@ class _ReviewState extends State<Review> {
   }
 }
 
-// ---------- Tossed: hidden, searchable, never deleted ----------
-class Tossed extends StatefulWidget {
-  final Ledger ledger;
-  const Tossed({super.key, required this.ledger});
+// ---------- Swipe card: follows the finger and tilts ----------
+class SwipeCard extends StatefulWidget {
+  final Widget child;
+  final void Function(String) onDone;
+  const SwipeCard({super.key, required this.child, required this.onDone});
   @override
-  State<Tossed> createState() => _TossedState();
+  State<SwipeCard> createState() => SwipeCardState();
 }
 
-class _TossedState extends State<Tossed> {
+class SwipeCardState extends State<SwipeCard> with SingleTickerProviderStateMixin {
+  late final AnimationController x = AnimationController.unbounded(vsync: this, value: 0);
+  bool gone = false;
+
+  @override
+  void dispose() {
+    x.dispose();
+    super.dispose();
+  }
+
+  Future<void> fling(String b) async {
+    if (gone) return;
+    gone = true;
+    final w = MediaQuery.of(context).size.width;
+    await x.animateTo(b == 'keep' ? w * 1.5 : -w * 1.5, duration: const Duration(milliseconds: 160), curve: Curves.easeIn);
+    if (mounted) widget.onDone(b);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final w = MediaQuery.of(context).size.width;
+    return GestureDetector(
+      onHorizontalDragUpdate: (d) {
+        if (!gone) x.value += d.delta.dx;
+      },
+      onHorizontalDragEnd: (d) {
+        final v = d.primaryVelocity ?? 0;
+        if (x.value > w * 0.22 || v > 500) {
+          fling('keep');
+        } else if (x.value < -w * 0.22 || v < -500) {
+          fling('toss');
+        } else {
+          x.animateTo(0, duration: const Duration(milliseconds: 140), curve: Curves.easeOut);
+        }
+      },
+      child: AnimatedBuilder(
+        animation: x,
+        child: Container(color: const Color(0xFFF6F2EA), child: widget.child),
+        builder: (_, child) {
+          final f = (x.value / w).clamp(-1.0, 1.0);
+          return Transform(
+            alignment: Alignment.bottomCenter,
+            transform: Matrix4.identity()
+              ..setEntry(3, 2, 0.001)
+              ..setTranslationRaw(x.value, 0, 0)
+              ..rotateZ(f * 0.22)
+              ..rotateY(-f * 0.6),
+            child: Stack(fit: StackFit.expand, children: [
+              child!,
+              if (f != 0)
+                Align(
+                  alignment: const Alignment(0, -0.8),
+                  child: Opacity(
+                    opacity: (f.abs() * 4).clamp(0.0, 1.0),
+                    child: Container(
+                      color: f > 0 ? kGreen : kRed,
+                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
+                      child: Text(f > 0 ? 'Keep' : 'Toss', style: const TextStyle(color: Colors.white, fontSize: 24)),
+                    ),
+                  ),
+                ),
+            ]),
+          );
+        },
+      ),
+    );
+  }
+}
+
+String _when(Object? sec) {
+  if (sec == null) return 'date unknown';
+  return DateTime.fromMillisecondsSinceEpoch((sec as int) * 1000).toString().substring(0, 16);
+}
+
+// ---------- Search: text, bucket, date and time of day ----------
+class Browse extends StatefulWidget {
+  final Ledger ledger;
+  const Browse({super.key, required this.ledger});
+  @override
+  State<Browse> createState() => _BrowseState();
+}
+
+class _BrowseState extends State<Browse> {
   List<Map<String, Object?>> rows = [];
-  String term = '';
+  String term = '', bucket = 'toss';
+  DateTime? day;
+  TimeOfDay from = const TimeOfDay(hour: 0, minute: 0), to = const TimeOfDay(hour: 23, minute: 59);
+  int req = 0;
 
   @override
   void initState() {
@@ -840,57 +936,132 @@ class _TossedState extends State<Tossed> {
   }
 
   Future<void> _load() async {
-    final asked = term;
-    final r = await widget.ledger.db.query('shots',
-        where: "bucket='toss' AND text LIKE ?", whereArgs: ['%$asked%'], orderBy: 'created DESC', limit: 100);
-    if (mounted && asked == term) setState(() => rows = r);
+    final mine = ++req;
+    final where = <String>['text LIKE ?'];
+    final args = <Object>['%$term%'];
+    if (bucket != 'all') {
+      where.add('bucket = ?');
+      args.add(bucket);
+    }
+    final d = day;
+    if (d != null) {
+      where.add('created >= ? AND created < ?');
+      args.add(DateTime(d.year, d.month, d.day, from.hour, from.minute).millisecondsSinceEpoch ~/ 1000);
+      args.add(DateTime(d.year, d.month, d.day, to.hour, to.minute).millisecondsSinceEpoch ~/ 1000 + 60);
+    }
+    final r = await widget.ledger.db.query('shots', where: where.join(' AND '), whereArgs: args, orderBy: 'created DESC', limit: 200);
+    if (mounted && mine == req) setState(() => rows = r);
   }
 
-  Future<void> _open(Map<String, Object?> r) async {
-    final a = await AssetEntity.fromId(r['id'] as String);
-    final img = await a?.thumbnailDataWithSize(const ThumbnailSize(700, 900));
-    if (!mounted) return;
-    final keep = await showDialog<bool>(
-      context: context,
-      builder: (d) => AlertDialog(
-        content: img == null ? const Text('Image no longer on this phone.') : Image.memory(img, fit: BoxFit.contain),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('Close')),
-          FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('Keep')),
-        ],
-      ),
-    );
-    if (keep == true) {
-      await widget.ledger.setBucket(r['id'] as String, 'keep');
-      _load();
-    }
+  Future<void> _pickDay() async {
+    final d = await showDatePicker(context: context, initialDate: day ?? DateTime.now(), firstDate: DateTime(2018), lastDate: DateTime.now());
+    if (d == null) return;
+    day = d;
+    _load();
+  }
+
+  Future<void> _pickTime(bool start) async {
+    final t = await showTimePicker(context: context, initialTime: start ? from : to);
+    if (t == null) return;
+    start ? from = t : to = t;
+    _load();
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Tossed')),
+        appBar: AppBar(title: Text('Search (${rows.length}${rows.length == 200 ? '+' : ''})')),
         body: Column(children: [
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: TextField(
-              decoration: const InputDecoration(labelText: 'Search text in screenshots', prefixIcon: Icon(Icons.search)),
+              decoration: const InputDecoration(labelText: 'Text in screenshot', prefixIcon: Icon(Icons.search)),
               onChanged: (v) {
                 term = v.trim();
                 _load();
               },
             ),
           ),
+          Wrap(spacing: 6, children: [
+            for (final b in ['all', 'keep', 'maybe', 'toss'])
+              ChoiceChip(
+                label: Text(b),
+                selected: bucket == b,
+                onSelected: (_) {
+                  bucket = b;
+                  _load();
+                },
+              ),
+            ActionChip(label: Text(day == null ? 'Any date' : day.toString().substring(0, 10)), onPressed: _pickDay),
+            if (day != null) ...[
+              ActionChip(label: Text('From ${from.format(context)}'), onPressed: () => _pickTime(true)),
+              ActionChip(label: Text('To ${to.format(context)}'), onPressed: () => _pickTime(false)),
+              ActionChip(
+                label: const Text('Clear date'),
+                onPressed: () {
+                  day = null;
+                  _load();
+                },
+              ),
+            ],
+          ]),
           Expanded(
             child: ListView.builder(
               itemCount: rows.length,
-              itemBuilder: (_, k) => ListTile(
-                title: Text(((rows[k]['text'] as String?) ?? '').replaceAll(RegExp(r'\s+'), ' '), maxLines: 2, overflow: TextOverflow.ellipsis),
-                onTap: () => _open(rows[k]),
-              ),
+              itemBuilder: (_, k) {
+                final r = rows[k];
+                return ListTile(
+                  leading: SizedBox(width: 48, height: 56, child: shot(r['id'] as String, fit: BoxFit.cover, w: 120, h: 200)),
+                  title: Text(((r['text'] as String?) ?? '').replaceAll(RegExp(r'\s+'), ' '), maxLines: 2, overflow: TextOverflow.ellipsis),
+                  subtitle: Text('${_when(r['created'])}  |  ${r['bucket']}'),
+                  onTap: () async {
+                    await Navigator.push(context, MaterialPageRoute(builder: (_) => Detail(ledger: widget.ledger, row: r)));
+                    _load();
+                  },
+                );
+              },
             ),
           ),
         ]),
       );
+}
+
+// Image on top, extracted text below it like a status caption.
+class Detail extends StatelessWidget {
+  final Ledger ledger;
+  final Map<String, Object?> row;
+  const Detail({super.key, required this.ledger, required this.row});
+
+  @override
+  Widget build(BuildContext context) {
+    final id = row['id'] as String;
+    Future<void> set(String b) async {
+      await ledger.setBucket(id, b);
+      if (context.mounted) Navigator.pop(context);
+    }
+
+    return Scaffold(
+      appBar: AppBar(title: Text(_when(row['created']))),
+      body: SafeArea(
+        child: Column(children: [
+          Expanded(flex: 3, child: SizedBox(width: double.infinity, child: shot(id))),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: SizedBox(width: double.infinity, child: SelectableText((row['text'] as String?) ?? '')),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(children: [
+              Expanded(child: FilledButton(style: _solid(kRed), onPressed: () => set('toss'), child: const Text('Toss'))),
+              const SizedBox(width: 12),
+              Expanded(child: FilledButton(style: _solid(kGreen), onPressed: () => set('keep'), child: const Text('Keep'))),
+            ]),
+          ),
+        ]),
+      ),
+    );
+  }
 }
 
 // ---------- Report: sorted by deadline, expired archived ----------
