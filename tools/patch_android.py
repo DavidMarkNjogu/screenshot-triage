@@ -3,7 +3,7 @@ root = sys.argv[1]
 signed = bool(os.environ.get('KS_PASS'))
 m = f'{root}/android/app/src/main/AndroidManifest.xml'
 s = open(m).read()
-names = ['INTERNET', 'READ_MEDIA_IMAGES', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_DATA_SYNC', 'POST_NOTIFICATIONS', 'WAKE_LOCK', 'REQUEST_INSTALL_PACKAGES']
+names = ['INTERNET', 'READ_MEDIA_IMAGES', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_DATA_SYNC', 'POST_NOTIFICATIONS', 'WAKE_LOCK']
 perms = ''.join(f'\n    <uses-permission android:name="android.permission.{p}"/>' for p in names)
 perms += '\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>'
 svc = '\n        <service android:name="com.pravera.flutter_foreground_task.service.ForegroundService" android:foregroundServiceType="dataSync" android:exported="false"/>'

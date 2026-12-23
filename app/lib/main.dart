@@ -6,7 +6,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
-import 'package:ota_update/ota_update.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
@@ -71,6 +71,22 @@ final _rules = <RegExp, int>{
   });
   final b = s >= 3 ? 'keep' : (s >= 1 ? 'maybe' : 'toss');
   return (bucket: b, score: s, reason: hits.isEmpty ? 'no signals' : 'signals');
+}
+
+// Bulk toss never touches these: opportunities, links, dates, amounts, codes, failed reads.
+final _protect = <RegExp>[
+  _rules.keys.elementAt(0),
+  _rules.keys.elementAt(1),
+  _rules.keys.elementAt(3),
+  RegExp(r'https?://|www\.|bit\.ly|forms\.gle', caseSensitive: false),
+  RegExp(r'\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b'),
+  RegExp(r'\b(code|otp|pin|voucher|ticket|ref|reference)\b', caseSensitive: false),
+  RegExp(r'\b(?=[A-Z0-9]*[0-9])(?=[A-Z0-9]*[A-Z])[A-Z0-9]{10}\b'),
+];
+
+bool protected(Map<String, Object?> r) {
+  final t = (r['text'] as String?) ?? '';
+  return ((r['reason'] as String?) ?? '').contains('error') || _protect.any((re) => re.hasMatch(t));
 }
 
 Set<String> _tokens(String t) =>
@@ -143,6 +159,17 @@ class Ledger {
 
   Future<void> setBucket(String id, String b) =>
       db.update('shots', {'bucket': b, 'status': 'reviewed'}, where: 'id=?', whereArgs: [id]);
+
+  Future<void> restore(String id, Object? bucket, Object? status) =>
+      db.update('shots', {'bucket': bucket, 'status': status}, where: 'id=?', whereArgs: [id]);
+
+  Future<void> archive(List<String> ids, {bool undo = false}) async {
+    final b = db.batch();
+    for (final id in ids) {
+      b.update('shots', {'bucket': undo ? 'maybe' : 'toss', 'status': undo ? 'auto' : 'archived'}, where: 'id=?', whereArgs: [id]);
+    }
+    await b.commit(noResult: true);
+  }
 
   static const _sendable = "bucket='keep' AND status IN ('auto','reviewed','sent')";
 
@@ -220,7 +247,7 @@ class _HomeState extends State<Home> {
   static const _sbUrl = 'https://lubphoqdqxzvvoeinqmq.supabase.co';
   static const _sbKey = 'sb_publishable_xgYfCxGTyzMH29A0mbMwtw_68spqdei';
   int? latestBuild;
-  String? updateUrl, updateStatus;
+  String? updateUrl;
   String? msg;
 
   @override
@@ -497,15 +524,41 @@ class _HomeState extends State<Home> {
     } catch (_) {}
   }
 
-  void _update() {
-    OtaUpdate().execute(updateUrl!, destinationFilename: 'screenshot_triage.apk').listen(
-      (e) => setState(() => updateStatus = e.status == OtaStatus.DOWNLOADING
-          ? 'Downloading ${e.value}%'
-          : e.status == OtaStatus.INSTALLING
-              ? 'Opening installer...'
-              : e.status.name),
-      onError: (_) => setState(() => updateStatus = 'Update failed. Tap to retry.'),
+  Future<void> _update() async {
+    final ok = await launchUrl(Uri.parse(updateUrl!), mode: LaunchMode.externalApplication);
+    if (!ok && mounted) _snack('Could not open the browser.');
+  }
+
+  Future<void> _tossRest() async {
+    final rows = await ledger.q("bucket='maybe'");
+    final ids = [for (final r in rows) if (!protected(r)) r['id'] as String];
+    final safe = rows.length - ids.length;
+    if (ids.isEmpty) return _snack('Nothing to toss. $safe maybes are protected.');
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        content: Text('Toss ${ids.length} maybes? $safe with links, dates, amounts, codes or opportunity words stay for you to review. Nothing is deleted from your phone.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('Toss')),
+        ],
+      ),
     );
+    if (ok != true) return;
+    await ledger.archive(ids);
+    await _refresh();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text('Tossed ${ids.length}.'),
+      action: SnackBarAction(
+        label: 'Undo',
+        onPressed: () async {
+          await ledger.archive(ids, undo: true);
+          await _refresh();
+        },
+      ),
+    ));
   }
 
   void _snack(String m) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
@@ -545,8 +598,8 @@ class _HomeState extends State<Home> {
                   margin: const EdgeInsets.only(top: 12),
                   child: ListTile(
                     title: Text('Update available (build $latestBuild)'),
-                    subtitle: Text(updateStatus ?? 'Your data stays. Tap Update, then Install.'),
-                    trailing: FilledButton(onPressed: updateStatus == null || updateStatus!.startsWith('Update failed') ? _update : null, child: const Text('Update')),
+                    subtitle: const Text('Your data stays. Download, then open the file to install.'),
+                    trailing: FilledButton(onPressed: _update, child: const Text('Update')),
                   ),
                 ),
               const SizedBox(height: 24),
@@ -597,6 +650,19 @@ class _HomeState extends State<Home> {
                 },
                 child: Padding(padding: const EdgeInsets.all(12), child: Text('2. Review maybes (${c['maybe'] ?? 0})')),
               ),
+              const SizedBox(height: 10),
+              Row(children: [
+                Expanded(child: TextButton(onPressed: (!ready || scanning) ? null : _tossRest, child: const Text('Toss the rest'))),
+                Expanded(
+                  child: TextButton(
+                    onPressed: !ready ? null : () async {
+                      await Navigator.push(context, MaterialPageRoute(builder: (_) => Tossed(ledger: ledger)));
+                      _refresh();
+                    },
+                    child: const Text('Search tossed'),
+                  ),
+                ),
+              ]),
               const SizedBox(height: 10),
               OutlinedButton(
                 onPressed: !ready ? null : _export,
@@ -690,25 +756,53 @@ class _ReviewState extends State<Review> {
   }
 
   Future<void> _decide(String b) async {
-    await widget.ledger.setBucket(items[i]['id'] as String, b);
-    setState(() => i++);
+    final id = items[i]['id'] as String;
+    setState(() => i++); // first, so a swiped card leaves the tree at once
+    await widget.ledger.setBucket(id, b);
   }
+
+  Future<void> _undo() async {
+    final r = items[i - 1];
+    await widget.ledger.restore(r['id'] as String, r['bucket'], r['status']);
+    setState(() => i--);
+  }
+
+  List<Widget> get _actions => [if (i > 0) IconButton(onPressed: _undo, tooltip: 'Undo', icon: const Icon(Icons.undo))];
+
+  Widget _swipeBg(String label, Color color, Alignment side) => Container(
+        color: color,
+        alignment: side,
+        padding: const EdgeInsets.all(24),
+        child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 22)),
+      );
 
   @override
   Widget build(BuildContext context) {
     if (!loaded) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     if (i >= items.length) {
-      return Scaffold(appBar: AppBar(title: const Text('Maybes')), body: const Center(child: Text('All reviewed.')));
+      return Scaffold(appBar: AppBar(title: const Text('Maybes'), actions: _actions), body: const Center(child: Text('All reviewed.')));
     }
     final r = items[i];
     return Scaffold(
-      appBar: AppBar(title: Text('Maybe ${i + 1} of ${items.length}')),
+      appBar: AppBar(title: Text('Maybe ${i + 1} of ${items.length}'), actions: _actions),
       body: Column(
         children: [
           Expanded(
-            child: FutureBuilder<Uint8List?>(
-              future: _thumb(r['id'] as String),
-              builder: (_, s) => s.data == null ? const Center(child: CircularProgressIndicator()) : Image.memory(s.data!, fit: BoxFit.contain),
+            child: Dismissible(
+              key: ValueKey(r['id']),
+              background: _swipeBg('Keep', const Color(0xFF1F5C4A), Alignment.centerLeft),
+              secondaryBackground: _swipeBg('Toss', const Color(0xFF8C3B2E), Alignment.centerRight),
+              onDismissed: (d) => _decide(d == DismissDirection.startToEnd ? 'keep' : 'toss'),
+              child: Container(
+                color: const Color(0xFFF6F2EA),
+                width: double.infinity,
+                height: double.infinity,
+                child: FutureBuilder<Uint8List?>(
+                  key: ValueKey(r['id']),
+                  future: _thumb(r['id'] as String),
+                  builder: (_, s) => s.data == null ? const Center(child: CircularProgressIndicator()) : Image.memory(s.data!, fit: BoxFit.contain),
+                ),
+              ),
             ),
           ),
           Padding(
@@ -725,6 +819,78 @@ class _ReviewState extends State<Review> {
       ),
     );
   }
+}
+
+// ---------- Tossed: hidden, searchable, never deleted ----------
+class Tossed extends StatefulWidget {
+  final Ledger ledger;
+  const Tossed({super.key, required this.ledger});
+  @override
+  State<Tossed> createState() => _TossedState();
+}
+
+class _TossedState extends State<Tossed> {
+  List<Map<String, Object?>> rows = [];
+  String term = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final asked = term;
+    final r = await widget.ledger.db.query('shots',
+        where: "bucket='toss' AND text LIKE ?", whereArgs: ['%$asked%'], orderBy: 'created DESC', limit: 100);
+    if (mounted && asked == term) setState(() => rows = r);
+  }
+
+  Future<void> _open(Map<String, Object?> r) async {
+    final a = await AssetEntity.fromId(r['id'] as String);
+    final img = await a?.thumbnailDataWithSize(const ThumbnailSize(700, 900));
+    if (!mounted) return;
+    final keep = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        content: img == null ? const Text('Image no longer on this phone.') : Image.memory(img, fit: BoxFit.contain),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d, false), child: const Text('Close')),
+          FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('Keep')),
+        ],
+      ),
+    );
+    if (keep == true) {
+      await widget.ledger.setBucket(r['id'] as String, 'keep');
+      _load();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Tossed')),
+        body: Column(children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: TextField(
+              decoration: const InputDecoration(labelText: 'Search text in screenshots', prefixIcon: Icon(Icons.search)),
+              onChanged: (v) {
+                term = v.trim();
+                _load();
+              },
+            ),
+          ),
+          Expanded(
+            child: ListView.builder(
+              itemCount: rows.length,
+              itemBuilder: (_, k) => ListTile(
+                title: Text(((rows[k]['text'] as String?) ?? '').replaceAll(RegExp(r'\s+'), ' '), maxLines: 2, overflow: TextOverflow.ellipsis),
+                onTap: () => _open(rows[k]),
+              ),
+            ),
+          ),
+        ]),
+      );
 }
 
 // ---------- Report: sorted by deadline, expired archived ----------
