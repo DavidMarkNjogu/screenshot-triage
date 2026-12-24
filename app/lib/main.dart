@@ -162,6 +162,7 @@ class Ledger {
         }
       },
     );
+    await db.execute('CREATE TABLE IF NOT EXISTS marks(id TEXT PRIMARY KEY, mark TEXT)');
   }
 
   Future<Map<String, int>> counts() async {
@@ -661,6 +662,12 @@ class _HomeState extends State<Home> {
                 child: const Padding(padding: EdgeInsets.all(12), child: Text('1. Scan new screenshots')),
               ),
               const SizedBox(height: 10),
+              FilledButton(
+                style: _solid(const Color(0xFF8A5A00)),
+                onPressed: !ready ? null : () => Navigator.push(context, MaterialPageRoute(builder: (_) => Closing(ledger: ledger))),
+                child: const Padding(padding: EdgeInsets.all(12), child: Text('Closing soon')),
+              ),
+              const SizedBox(height: 10),
               OutlinedButton(
                 onPressed: !ready ? null : () async {
                   await Navigator.push(context, MaterialPageRoute(builder: (_) => Review(ledger: ledger)));
@@ -1060,6 +1067,167 @@ class Detail extends StatelessWidget {
           ),
         ]),
       ),
+    );
+  }
+}
+
+// ---------- Closing soon: deadlines and links read on the phone ----------
+const _months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const _mon = r'(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+final _dayMonth = RegExp(r'\b(\d{1,2})(?:st|nd|rd|th)?[\s\-]+(?:of\s+)?' + _mon + r'\b\.?(?:,?\s*(20\d\d))?', caseSensitive: false);
+final _monthDay = RegExp(r'\b' + _mon + r'\b\.?\s+(\d{1,2})(?!\d)(?:st|nd|rd|th)?(?:,?\s*(20\d\d))?', caseSensitive: false);
+final _isoDate = RegExp(r'\b(20\d\d)-(\d\d)-(\d\d)\b');
+final _dueWords = RegExp(r'deadl|apply by|apply before|closes|closing|due|before|ends|until', caseSensitive: false);
+final _linkRe = RegExp(r'(?<![@\w.])(?:https?://)?(?:[a-z0-9\-]+\.)+(?:com|org|net|io|edu|ke|dev|ai|app|ly|gle|co|zm|me|tech|global)\b(?:/[^\s,)]*)?', caseSensitive: false);
+
+/// Best deadline in the text. A date with no year counts only next to a deadline word.
+DateTime? findDeadline(String t, DateTime shotAt) {
+  final found = <({DateTime d, bool due})>[];
+  void add(int at, int? y, int m, int day, {required bool hasYear}) {
+    final due = _dueWords.hasMatch(t.substring(max(0, at - 40), at));
+    if (!hasYear && !due) return;
+    var d = DateTime(y ?? shotAt.year, m, day);
+    if (d.month != m) return;
+    if (!hasYear && d.isBefore(shotAt.subtract(const Duration(days: 30)))) d = DateTime(d.year + 1, m, day);
+    found.add((d: d, due: due));
+  }
+
+  for (final x in _dayMonth.allMatches(t)) {
+    final y = int.tryParse(x[3] ?? '');
+    add(x.start, y, _months.indexOf(x[2]!.substring(0, 3).toLowerCase()) + 1, int.parse(x[1]!), hasYear: y != null);
+  }
+  for (final x in _monthDay.allMatches(t)) {
+    final y = int.tryParse(x[3] ?? '');
+    add(x.start, y, _months.indexOf(x[1]!.substring(0, 3).toLowerCase()) + 1, int.parse(x[2]!), hasYear: y != null);
+  }
+  for (final x in _isoDate.allMatches(t)) {
+    add(x.start, int.parse(x[1]!), int.parse(x[2]!), int.parse(x[3]!), hasYear: true);
+  }
+  if (found.isEmpty) return null;
+  final due = found.where((f) => f.due).toList();
+  final pool = due.isNotEmpty ? due : found;
+  pool.sort((a, b) => a.d.compareTo(b.d));
+  final today = DateUtils.dateOnly(DateTime.now());
+  return pool.firstWhere((f) => !f.d.isBefore(today), orElse: () => pool.last).d;
+}
+
+String _titleOf(String text) {
+  final lines = text.split('\n').map((l) => l.trim()).where((l) => l.length > 12).toList();
+  if (lines.isEmpty) return text.trim();
+  return lines.firstWhere((l) => _rules.keys.first.hasMatch(l), orElse: () => lines.first);
+}
+
+typedef Opp = ({String id, String title, DateTime? due, String? link, String mark});
+
+class Closing extends StatefulWidget {
+  final Ledger ledger;
+  const Closing({super.key, required this.ledger});
+  @override
+  State<Closing> createState() => _ClosingState();
+}
+
+class _ClosingState extends State<Closing> {
+  List<Opp>? all;
+  String tab = 'Closing soon';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final db = widget.ledger.db;
+    final marks = {for (final m in await db.query('marks')) m['id'] as String: m['mark'] as String};
+    final rows = await db.query('shots', where: "bucket IN ('keep','maybe')", orderBy: 'created DESC');
+    final seen = <String>{};
+    final out = <Opp>[];
+    for (final r in rows) {
+      final text = (r['text'] as String?) ?? '';
+      final done = r['status'] == 'done';
+      if (!done && (!_rules.keys.first.hasMatch(text) || text.contains('Triage these screenshots') || text.contains('Scans only your Screenshots'))) continue;
+      final shotAt = DateTime.fromMillisecondsSinceEpoch(((r['created'] as int?) ?? 0) * 1000);
+      final title = done ? '${r['title']}' : _titleOf(text);
+      final due = DateTime.tryParse('${r['deadline']}') ?? findDeadline(text, shotAt);
+      final id = r['id'] as String;
+      final mark = marks[id] ?? '';
+      if (mark.isEmpty && !seen.add('${title.toLowerCase()}|$due')) continue;
+      out.add((id: id, title: title, due: due, link: (r['link'] as String?) ?? _linkRe.firstMatch(text)?[0], mark: mark));
+    }
+    if (mounted) setState(() => all = out);
+  }
+
+  Future<void> _mark(Opp o, String m) async {
+    await widget.ledger.db.insert('marks', {'id': o.id, 'mark': m}, conflictAlgorithm: ConflictAlgorithm.replace);
+    await _load();
+  }
+
+  Future<void> _apply(Opp o) async {
+    final link = o.link!;
+    final url = Uri.tryParse(link.toLowerCase().startsWith('http') ? link : 'https://$link');
+    if (url != null && await launchUrl(url, mode: LaunchMode.externalApplication)) await _mark(o, 'applied');
+  }
+
+  List<Opp> _in(String t) {
+    final today = DateUtils.dateOnly(DateTime.now());
+    final list = (all ?? <Opp>[]).where((o) {
+      if (t == 'Saved') return o.mark == 'saved';
+      if (t == 'Applied') return o.mark == 'applied';
+      if (o.mark.isNotEmpty) return false;
+      if (t == 'No date') return o.due == null;
+      return o.due != null && !o.due!.isBefore(today);
+    }).toList();
+    if (t != 'No date') list.sort((a, b) => (a.due ?? DateTime(9999)).compareTo(b.due ?? DateTime(9999)));
+    return list;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = _in(tab);
+    return Scaffold(
+      appBar: AppBar(title: Text(tab)),
+      body: all == null
+          ? const Center(child: CircularProgressIndicator())
+          : Column(children: [
+              Wrap(spacing: 6, children: [
+                for (final t in ['Closing soon', 'No date', 'Saved', 'Applied'])
+                  ChoiceChip(label: Text('$t (${_in(t).length})'), selected: tab == t, onSelected: (_) => setState(() => tab = t)),
+              ]),
+              Expanded(
+                child: list.isEmpty
+                    ? const Center(child: Text('Nothing here yet.'))
+                    : ListView.builder(
+                        itemCount: list.length,
+                        itemBuilder: (_, k) {
+                          final o = list[k];
+                          final days = o.due?.difference(DateUtils.dateOnly(DateTime.now())).inDays;
+                          return Card(
+                            margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                            child: Column(children: [
+                              ListTile(
+                                leading: SizedBox(width: 48, height: 72, child: shot(o.id, fit: BoxFit.cover, w: 120, h: 200)),
+                                title: Text(o.title, maxLines: 2, overflow: TextOverflow.ellipsis),
+                                subtitle: Text('${o.due == null ? 'No date found' : '${o.due.toString().substring(0, 10)}  (${days == 0 ? 'today' : '$days days'})'}${o.link == null ? '' : '\n${o.link}'}'),
+                                onTap: () async {
+                                  final r = await widget.ledger.db.query('shots', where: 'id=?', whereArgs: [o.id]);
+                                  if (!context.mounted || r.isEmpty) return;
+                                  await Navigator.push(context, MaterialPageRoute(builder: (_) => Detail(ledger: widget.ledger, row: r.first)));
+                                  _load();
+                                },
+                              ),
+                              Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                                TextButton(style: TextButton.styleFrom(foregroundColor: kRed), onPressed: () => _mark(o, 'dismissed'), child: const Text('Not interested')),
+                                if (o.mark != 'saved') TextButton(onPressed: () => _mark(o, 'saved'), child: const Text('Save')),
+                                if (o.link != null) FilledButton(style: _solid(kGreen), onPressed: () => _apply(o), child: const Text('Apply')),
+                                const SizedBox(width: 12),
+                              ]),
+                              const SizedBox(height: 8),
+                            ]),
+                          );
+                        },
+                      ),
+              ),
+            ]),
     );
   }
 }
