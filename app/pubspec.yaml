@@ -1,5 +1,5 @@
 name: screenshot_triage
-description: On-device screenshot triage. Day 2 - ledger and free triage.
+description: Sorts screenshots on the phone, shows deadlines, clears clutter and copies to your laptop.
 publish_to: none
 version: 0.1.0+1
 

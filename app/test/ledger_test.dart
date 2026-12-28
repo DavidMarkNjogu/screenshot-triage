@@ -62,6 +62,29 @@ void main() {
     expect(await row('auto'), isNull);
     expect(await l.publicIds(), {'done', 'auto'});
   });
+  test('a picture in the bin stays readable, leaves the counts, and can come back', () async {
+    final before = (await l.counts())['keep']!;
+    await l.setGone(['poster'], true);
+    expect((await l.counts())['keep'], before - 1);
+    expect((await loadOpps(l)).map((o) => o.id), contains('poster'));
+    await l.setGone(['poster'], false);
+    expect((await l.counts())['keep'], before);
+  });
+  test('a version 4 database upgrades and keeps its rows', () async {
+    final path = l.db.path;
+    await l.db.close();
+    await deleteDatabase(path);
+    final old = await openDatabase(path, version: 4, onCreate: (d, _) async {
+      await d.execute('CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)');
+      await d.execute('CREATE TABLE shots(id TEXT PRIMARY KEY, created INT, size INT, sha TEXT, dh INT, text TEXT, bucket TEXT, score INT, reason TEXT, dup_of TEXT, status TEXT, batch INT, title TEXT, deadline TEXT, link TEXT, action TEXT)');
+      await d.insert('shots', {'id': 'old', 'text': poster, 'bucket': 'keep', 'status': 'auto', 'created': 1766900000});
+    });
+    await old.close();
+    l = Ledger();
+    await l.open();
+    expect((await row('old'))!['text'], poster);
+    expect((await l.counts())['keep'], 1);
+  });
   test('the clean-up runs once', () async {
     await add('later', code, 'keep', 'auto');
     await restart();
