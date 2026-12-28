@@ -290,10 +290,14 @@ class _HomeState extends State<Home> {
     inLedger = await ledger.total();
     final w = await ledger.db.rawQuery("SELECT reason, COUNT(*) c FROM shots WHERE bucket IN ('toss','maybe') GROUP BY reason ORDER BY c DESC LIMIT 4");
     why = w.map((r) => '${r['reason']}: ${r['c']}').toList();
-    final sm = await ledger.db.rawQuery("SELECT text FROM shots WHERE text != '' ORDER BY rowid DESC LIMIT 1");
-    if (sm.isNotEmpty) {
-      final t = (sm.first['text'] as String).replaceAll(RegExp(r'\s+'), ' ');
+    final sm = await ledger.db.rawQuery("SELECT text FROM shots WHERE text != '' ORDER BY rowid DESC LIMIT 20");
+    sample = 'none yet';
+    for (final r in sm) {
+      final raw = r['text'] as String;
+      if (privateReason(raw) != null) continue;
+      final t = raw.replaceAll(RegExp(r'\s+'), ' ');
       sample = t.length > 70 ? t.substring(0, 70) : t;
+      break;
     }
     sent = await ledger.n("status='sent'");
     done = await ledger.n("status='done'");
@@ -314,21 +318,21 @@ class _HomeState extends State<Home> {
       });
       return;
     }
-    WakelockPlus.enable();
-    await FlutterForegroundTask.requestNotificationPermission();
-    await FlutterForegroundTask.startService(
-      serviceId: 256,
-      notificationTitle: 'Screenshot Triage',
-      notificationText: 'Starting scan...',
-      callback: startCallback,
-    );
-    sw
-      ..reset()
-      ..start();
     try {
+      WakelockPlus.enable();
+      await FlutterForegroundTask.requestNotificationPermission();
+      await FlutterForegroundTask.startService(
+        serviceId: 256,
+        notificationTitle: 'Screenshot Triage',
+        notificationText: 'Starting scan...',
+        callback: startCallback,
+      );
+      sw
+        ..reset()
+        ..start();
       await _scanFolders();
     } catch (e) {
-      msg = 'The scan stopped early: ${e.toString().split('\n').first}. What was read is saved. Scan again to go on.';
+      msg = 'The scan stopped early: ${e.toString().split('\n').first}. Scan again to go on from the last save.';
     } finally {
       WakelockPlus.disable();
       FlutterForegroundTask.stopService();
@@ -363,6 +367,15 @@ class _HomeState extends State<Home> {
         .map((r) => (id: r['id'] as String, dh: r['dh'] as int?, tok: _tokens((r['text'] as String?) ?? '')))
         .toList();
     final ocr = TextRecognizer();
+    try {
+      await _readShots(shots, allowed, known, shaSeen, kept, ocr);
+    } finally {
+      await ocr.close();
+    }
+  }
+
+  Future<void> _readShots(List<AssetPathEntity> shots, Set<String> allowed, Set<String> known, Map<String, String> shaSeen,
+      List<({String id, int? dh, Set<String> tok})> kept, TextRecognizer ocr) async {
     var batch = ledger.db.batch();
 
     outer:
@@ -483,7 +496,6 @@ class _HomeState extends State<Home> {
       }
     }
     await batch.commit(noResult: true);
-    await ocr.close();
   }
 
   Future<void> _confirm(String q, Future<Object?> Function() act) async {
