@@ -45,24 +45,54 @@ bool isProtected(Map<String, Object?> r) {
 }
 
 // ---------- Private text: read, recognised, then forgotten ----------
-final _private = <String, RegExp>{
-  'payment message': _re(r'\b(?=[A-Z0-9]*\d)[A-Z][A-Z0-9]{9}\s+confirmed\b|\bm-?pesa balance\b|\bfuliza\b|\btransaction cost\b|\b(?:available|account) balance\b'),
-  'one-time code': _re(r'\b(?:otp|(?:one[- ]time|verification|security|login|confirmation|recovery)\s+(?:code|password|pin)s?)\b[^\n]{0,40}\b\d{4,8}\b|\b\d{4,8}\b\s+is\s+your\b[^\n]{0,40}\b(?:code|otp|pin)\b'),
-  'ID or card number': _re(r'\b(?:national id|id no|id number|identity card|passport no|passport number|kra pin)\b[^\n]{0,15}\d{6,}|\b(?:\d{4}[ -]){3}\d{4}\b'),
-  'password': _re(r'\bpassword\s*[:=]\s*\S+'),
-};
-final _chat = _re(r'\blast seen (?:today|yesterday|at|on|recently)\b|\btype a message\b|\bmessages and calls are end-to-end encrypted\b');
+// Matched on one long line, because text read from a picture breaks anywhere.
+const _ksh = r'(?:ksh|kes|kshs)\.?\s?\d';
+const _num = r'(?!20\d\d\b)(?:\d{4,8}|\d{3}[ -]\d{3})\b';
+final _payment = _re([
+  r'\b(?=[A-Z0-9]*\d)[A-Z][A-Z0-9]{9}\s+(?:confirmed|imethibitishwa)\b',
+  r'\b(?:confirmed|imethibitishwa)\b.{0,10}' + _ksh,
+  r'\b(?:m-?pesa|account|available|avail|acc?t?)\.?\s+bal(?:ance)?\b.{0,15}' + _ksh,
+  r'\b(?:salio|umepokea|umetuma|umelipa)\b.{0,25}' + _ksh,
+  r"\byou(?:'ve| have)\s+(?:sent|received|paid)\s+" + _ksh,
+  r'\b(?:credited|debited)\b.{0,20}' + _ksh,
+  r'\bm-?pesa\s+(?:sent to|paid to|received from)\b',
+  r'\b(?:transaction cost|fuliza)\b.{0,30}' + _ksh,
+].join('|'));
+final _oneTime = _re([
+  r'(?<!\b(?:zip|postal|promo|discount|coupon|voucher|area|country|course|unit|referral|invite|ussd)\s)\b(?:otp|pin|passcode|code)\b(?:\s+is)?\s*[:-]?\s*' + _num,
+  r'\b(?:one[- ]time|verification|security|login|confirmation|recovery)\s+(?:code|password|pin)s?\b.{0,40}\b' + _num,
+  r'\b' + _num + r'\s+is\s+your\b.{0,40}\b(?:code|otp|pin)\b',
+  r'\b(?:use|enter)\s+(?:code\s+)?' + _num + r'\s+to\s+(?:verify|log ?in|sign ?in|confirm|reset|complete)\b',
+].join('|'));
+final _identity = _re([
+  r'\b(?:national id|id no|id number|id card|identity card|passport no|passport number|kra pin|personal identification number)\b.{0,50}?(?<!\d[ -]?)(?<!\b(?:paybill|till|account)\D{0,12})\b[A-Z]{0,2}\d{6,9}[A-Z]?\b',
+  r'\b(?!(?:20\d\d[ -]){2})(?:\d{4}[ -]){3}\d{4}\b',
+  r'\b[456]\d{15}\b',
+].join('|'));
+final _password = _re(r'\bpassword\s*(?:is\s*)?(?:[:=]\s*\S{4,}|(?=\S*\d)\S{5,})');
+final _meeting = _re(r'\bzoom\b|\bwebinar\b|\bmeeting id\b|\bgoogle meet\b');
+final _strong = _re(r'scholarship|bursary|fellowship|internship|hackathon|stipend|fully funded|vacanc|hiring|call for|deadline|applications?\b|\bapply\s+(?:now|by|before|here|at|for|via)\b|\bregister\b|registration');
+final _chat = _re(r'\blast seen (?:today|yesterday|at|on|recently|\d)|\btype a message\b|\bmessages and calls are end-to-end encrypted\b');
+// Instagram profiles have a Message button too, so it needs a second sign.
+final _messageBox = RegExp(r'^\s*message\s*$', caseSensitive: false, multiLine: true);
+final _online = RegExp(r'\bonline\s*$', caseSensitive: false, multiLine: true);
 
 /// Why this text must stay out of the ledger, or null. A chat about an opportunity is allowed.
 String? privateReason(String text) {
-  for (final e in _private.entries) {
-    if (e.value.hasMatch(text)) return e.key;
-  }
-  return _chat.hasMatch(text) && !opportunityWords.hasMatch(text) ? 'chat' : null;
+  final t = text.replaceAll(RegExp(r'\s+'), ' ');
+  if (_payment.hasMatch(t)) return 'payment message';
+  if (!_meeting.hasMatch(t) && _oneTime.hasMatch(t)) return 'one-time code';
+  if (_identity.hasMatch(t)) return 'ID or card number';
+  // A password printed on a poster is not a secret.
+  final shared = _meeting.hasMatch(t) || (_strong.hasMatch(t) && !_re(r'\byour\b.{0,20}\bpassword\b').hasMatch(t));
+  if (!shared && _password.hasMatch(t)) return 'password';
+  final times = RegExp(r'\b\d{1,2}:\d{2}\b').allMatches(text).length;
+  final chat = _chat.hasMatch(t) || (_messageBox.hasMatch(text) && (_online.hasMatch(text) || times >= 3));
+  return chat && !_strong.hasMatch(t) ? 'chat' : null;
 }
 
 // ---------- Warning signs ----------
-final _noFee = _re(r'\b(?:no|without(?: any)?|zero|free of)\s+(?:\w+\s+)?fees?\b|\bfees?\s+(?:is|are)?\s*(?:waived|covered|not required)\b');
+final _noFee = _re(r'\b(?:no|without|zero|free of)\s+(?:\w+\s+){0,4}fees?\b|\bfees?\s+(?:is|are)?\s*(?:waived|covered|not required)\b');
 final _fee = _re(r'\b(?:application|registration|processing|admin(?:istration)?|commitment|visa|service)\s+fees?\b|\bnon-?refundable\b|\bpay\s+(?:a\s+)?(?:fee|deposit|ksh|kes|usd|\$)');
 final _shortLink = _re(r'(?<![\w.])(?:bit\.ly|tinyurl\.com|t\.co|cutt\.ly|rb\.gy|shorturl\.at|is\.gd|ow\.ly|wa\.link)/');
 final _comment = RegExp('\\b(?:comment|type|drop)\\s+(?:the\\s+word\\s+|below\\s+)?["\'\u201c\u2018]?([A-Z][A-Z0-9]{1,19}|(?<=["\'\u201c\u2018])[A-Za-z][A-Za-z0-9 ]{1,24}(?=["\'\u201d\u2019]))["\'\u201d\u2019]?');
@@ -85,12 +115,15 @@ List<String> warnings(String text) => [
 const _months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 const _days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const _mon = r'(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
-final _dayMonth = _re(r'\b(\d{1,2})(?:st|nd|rd|th)?[\s\-]+(?:of\s+)?' + _mon + r'\b\.?(?:,?\s*(20\d\d))?');
+final _dayMonth = _re(r'\b(\d{1,2})(?:st|nd|rd|th)?[\s\-]*(?:of\s+)?' + _mon + r'\b\.?(?:,?\s*(20\d\d))?');
 final _monthDay = _re(r'\b' + _mon + r'\b\.?\s+(\d{1,2})(?!\d)(?:st|nd|rd|th)?(?:,?\s*(20\d\d))?');
 final _isoDate = RegExp(r'\b(20\d\d)-(\d\d)-(\d\d)\b');
 final _numDate = RegExp(r'(?<![\d/.-])(\d{1,2})[/.-](\d{1,2})[/.-](20\d\d|\d\d)(?![\d/-])');
 final _relative = _re(r'\b(today|tonight|tomorrow|(?<!next\s)(?:this\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday))\b');
-final _dueWords = _re(r'\bdeadl|\b(?:apply by|apply before|closes?|closing|due|before|ends?|until|last date)\b');
+final _dueWords = _re(r'\bdeadl|\b(?:apply by|apply before|closes?|closing|due|before|ends?|until|last date|last day)\b');
+final _by = _re(r'\bby\s+(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?(?:the\s+)?$');
+final _extended = _re(r'\bextend\w*\b[^.!\n]{0,30}$');
+final _daySlash = RegExp(r'(?<![\d/.-])(\d{1,2})/(\d{1,2})(?![\d/.-]|\s?%)'); // 15/01, only next to a deadline word
 final linkRe = _re(r'(?<![@\w.])(?:https?://)?(?:[a-z0-9\-]+\.)+(?:com|org|net|io|edu|ke|dev|ai|app|ly|gle|co|zm|me|tech|global)\b(?:/[^\s,)]*)?');
 
 DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
@@ -100,42 +133,62 @@ DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 DateTime? findDeadline(String t, DateTime shotAt, {DateTime? now}) {
   final seen = _dateOnly(shotAt);
   final today = _dateOnly(now ?? DateTime.now());
-  final found = <({DateTime d, bool due})>[];
-  bool nearDue(int at) => _dueWords.hasMatch(t.substring(max(0, at - 40), at));
-  void add(int at, int? y, int m, int day) {
-    final due = nearDue(at);
-    if (y == null && !due) return;
-    var d = DateTime(y ?? seen.year, m, day);
-    if (d.month != m) return; // 31 Feb and the like
-    if (y == null && d.isBefore(DateTime(seen.year, seen.month, seen.day - 30))) d = DateTime(d.year + 1, m, day);
-    found.add((d: d, due: due));
-  }
-
+  final dates = <({int at, int end, int? y, int m, int day, String? word})>[];
+  void put(Match x, int? y, int m, int day) => dates.add((at: x.start, end: x.end, y: y, m: m, day: day, word: null));
+  // Kenya writes the day first. Swap only when that cannot be a date.
+  void putDayFirst(Match x, int? y, int a, int b) => b > 12 && a <= 12 ? put(x, y, a, b) : put(x, y, b, a);
   int mon(String s) => _months.indexOf(s.substring(0, 3).toLowerCase()) + 1;
+
   for (final x in _dayMonth.allMatches(t)) {
-    add(x.start, int.tryParse(x[3] ?? ''), mon(x[2]!), int.parse(x[1]!));
+    put(x, int.tryParse(x[3] ?? ''), mon(x[2]!), int.parse(x[1]!));
   }
   for (final x in _monthDay.allMatches(t)) {
-    add(x.start, int.tryParse(x[3] ?? ''), mon(x[1]!), int.parse(x[2]!));
+    put(x, int.tryParse(x[3] ?? ''), mon(x[1]!), int.parse(x[2]!));
   }
   for (final x in _isoDate.allMatches(t)) {
-    add(x.start, int.parse(x[1]!), int.parse(x[2]!), int.parse(x[3]!));
+    put(x, int.parse(x[1]!), int.parse(x[2]!), int.parse(x[3]!));
   }
   for (final x in _numDate.allMatches(t)) {
-    // Kenya writes the day first. Swap only when that cannot be a date.
-    var day = int.parse(x[1]!), m = int.parse(x[2]!);
-    if (m > 12 && day <= 12) (day, m) = (m, day);
     final y = int.parse(x[3]!);
-    if (m >= 1 && m <= 12) add(x.start, y < 100 ? 2000 + y : y, m, day);
+    putDayFirst(x, y < 100 ? 2000 + y : y, int.parse(x[1]!), int.parse(x[2]!));
   }
+  for (final x in _daySlash.allMatches(t)) {
+    if (x[0] != '24/7') putDayFirst(x, null, int.parse(x[1]!), int.parse(x[2]!));
+  }
+  // "Friday, 15 January" is one date. A weekday on its own is worked out from the day of the screenshot.
+  final full = [...dates];
   for (final x in _relative.allMatches(t)) {
-    if (!nearDue(x.start)) continue;
-    final ahead = x[2] != null ? (_days.indexOf(x[2]!.toLowerCase()) + 1 - seen.weekday + 7) % 7 : (x[1]!.toLowerCase() == 'tomorrow' ? 1 : 0);
-    found.add((d: DateTime(seen.year, seen.month, seen.day + ahead), due: true));
+    if (full.any((f) => f.at >= x.end && f.at - x.end <= 3)) continue;
+    dates.add((at: x.start, end: x.end, y: null, m: 0, day: 0, word: (x[2] ?? x[1]!).toLowerCase()));
+  }
+  dates.sort((a, b) => a.at.compareTo(b.at));
+
+  final found = <({DateTime d, bool due, bool extended, bool word})>[];
+  var last = 0; // a deadline word belongs to the first date after it, not to the ones after that
+  for (final x in dates) {
+    final lead = t.substring(min(max(last, x.at - 40), x.at), x.at);
+    last = max(last, x.end);
+    final extended = _extended.hasMatch(lead);
+    final due = extended || _dueWords.hasMatch(lead) || _by.hasMatch(lead);
+    if (x.word != null) {
+      if (!due) continue;
+      final k = _days.indexOf(x.word!);
+      final ahead = k >= 0 ? (k + 1 - seen.weekday + 7) % 7 : (x.word == 'tomorrow' ? 1 : 0);
+      found.add((d: DateTime(seen.year, seen.month, seen.day + ahead), due: true, extended: false, word: true));
+      continue;
+    }
+    if (x.y == null && !due) continue;
+    var d = DateTime(x.y ?? seen.year, x.m, x.day);
+    if (x.m < 1 || x.m > 12 || d.month != x.m || x.day < 1) continue; // 31 Feb and the like
+    if (x.y == null && d.isBefore(DateTime(seen.year, seen.month, seen.day - 30))) d = DateTime(d.year + 1, x.m, x.day);
+    found.add((d: d, due: due, extended: extended, word: false));
   }
   if (found.isEmpty) return null;
-  final due = found.where((f) => f.due).toList();
+  found.sort((a, b) => a.d.compareTo(b.d));
+  final extended = found.where((f) => f.extended).toList();
+  if (extended.isNotEmpty) return extended.last.d;
+  final written = found.where((f) => f.due && !f.word).toList(); // a written date beats a weekday
+  final due = written.isNotEmpty ? written : found.where((f) => f.due).toList();
   final pool = due.isNotEmpty ? due : found;
-  pool.sort((a, b) => a.d.compareTo(b.d));
   return pool.firstWhere((f) => !f.d.isBefore(today), orElse: () => pool.last).d;
 }

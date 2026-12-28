@@ -128,14 +128,17 @@ class Ledger {
     await _forgetPrivate();
   }
 
-  // Runs once, for rows saved before the privacy filter existed. Items you marked Keep, sent or put in the report stay.
+  // Runs once, for rows saved before the privacy filter existed. Report entries stay, without the raw text.
+  // Items you marked Keep yourself are left alone, but exportBatch never copies them if they look private.
   Future<void> _forgetPrivate() async {
     if ((await db.query('meta', where: "k='private_sweep'")).isNotEmpty) return;
-    final rows = await db.query('shots', columns: ['id', 'text'], where: "text != '' AND status NOT IN ('sent','done') AND NOT (status='reviewed' AND bucket='keep')");
+    final rows = await db.query('shots', columns: ['id', 'text', 'status'], where: "text != '' AND NOT (status='reviewed' AND bucket='keep')");
     final b = db.batch();
     for (final r in rows) {
       final why = privateReason(r['text'] as String);
-      if (why != null) b.update('shots', {'bucket': 'private', 'reason': why, 'text': '', 'dh': null, 'dup_of': null, 'status': 'auto'}, where: 'id=?', whereArgs: [r['id']]);
+      if (why == null) continue;
+      final change = r['status'] == 'done' ? {'text': ''} : {'bucket': 'private', 'reason': why, 'text': '', 'dh': null, 'dup_of': null, 'status': 'auto'};
+      b.update('shots', change, where: 'id=?', whereArgs: [r['id']]);
     }
     b.insert('meta', {'k': 'private_sweep', 'v': '1'});
     await b.commit(noResult: true);
@@ -1074,7 +1077,7 @@ class Detail extends StatelessWidget {
                       await ledger.notPrivate(id);
                       if (context.mounted) Navigator.pop(context);
                     },
-                    child: const Text('Not private: read it in the next scan'),
+                    child: const Text('Not private. Then scan All, Any date'),
                   ),
                 )
               else ...[

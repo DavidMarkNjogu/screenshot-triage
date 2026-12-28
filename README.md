@@ -14,7 +14,7 @@ Builds are made by GitHub Actions on every push to `main`.
 
 ## Private screenshots
 
-Payment messages, login codes, ID and card numbers, passwords and personal chats are recognised on the phone and marked Private. Their text is not saved, copied or synced. The rules can miss some, so look at a batch before you paste it anywhere. If one is marked by mistake, open it from **Search all > private** and tap **Not private**.
+Payment messages, login codes, ID and card numbers, passwords and personal chats are recognised on the phone and marked Private. Once recognised, their text is not saved, copied or synced. The rules miss some, so always look at a batch before you paste it anywhere. If one is marked by mistake, open it from **Search all > private**, tap **Not private**, then scan again with **All** and **Any date**.
 
 ## For developers
 

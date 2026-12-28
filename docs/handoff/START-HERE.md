@@ -15,7 +15,7 @@ Updated 28 Dec 2026. Works with any AI tool. Do one task at a time.
 ## Rules that must not change
 
 1. **`main` is live.** A push to `main` builds and publishes an update that the phone offers. Work on a branch. Marcus says when to merge.
-2. Private text is never saved, copied or synced. Images never leave the phone.
+2. Text recognised as private is never saved, copied or synced. The rules miss some wordings: add each miss to `shared-cases.json`. Images never leave the phone.
 3. Nothing deletes a screenshot. Toss only hides.
 4. Never call an opportunity safe. Show the warning signs only.
 5. This repo is public: no private notes, real screenshots or keys. Test examples are invented.
@@ -51,5 +51,5 @@ Expected: `completed  success`. It analyses the code and runs the tests. It does
 ## Decisions (28 Dec 2026)
 
 - A chat screenshot is private only when it has no opportunity words, because many opportunities arrive in chats.
-- The first start after the update also cleans old rows. Items marked Keep by hand, already sent, or in the report are left alone, but private-looking ones are no longer copied.
+- The first start after the update also cleans old rows. Report entries stay, without their raw text. Items marked Keep by hand are left alone, but private-looking ones are no longer copied.
 - "closes next Friday" gives no date, because people mean different Fridays by it.
