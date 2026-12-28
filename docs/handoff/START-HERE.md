@@ -46,7 +46,7 @@ gh run download -R DavidMarkNjogu/screenshot-triage -n phone-pictures -D phone-p
 
 ## Next, in order
 
-1. **Marcus:** say yes to merging `feat/privacy-and-dates`. On the phone: update, look through **Search all > private** for mistakes, then try **Clean up > Exact copies** with a few pictures and take them back out of the bin.
+1. **Marcus:** build 17 was published on 28 Dec 2026. On the phone: update, look through **Search all > private** for mistakes, then try **Clean up > Exact copies** with a few pictures and take them back out of the bin.
 2. Scanning at night while charging. Today it scans when the app is opened.
 3. Accepting links and images from the Android share sheet.
 4. Marking pictures with large faces as private. Many posters have faces, so test it on real posters first.
