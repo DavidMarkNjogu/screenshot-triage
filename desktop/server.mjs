@@ -4,7 +4,7 @@
 import { createServer } from 'node:https';
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual, X509Certificate } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, appendFileSync, statfsSync } from 'node:fs';
+import { copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, appendFileSync, statSync, statfsSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { homedir, hostname, networkInterfaces } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -156,7 +156,10 @@ export async function start({ out, port = 8765, inbox, minFree = 2e9, code = new
       const here = (s) => {
         const f = catalog.files[bySha1.get(s)];
         const p = f && place(f, 'laptop');
-        return p?.state === 'checked' && existsSync(resolve(out, p.path));
+        if (p?.state !== 'checked') return false;
+        // Changed size, or written to since it was checked: ask for it again, which repairs it.
+        const now = statSync(resolve(out, p.path), { throwIfNoEntry: false });
+        return Boolean(now) && now.size === f.size && now.mtimeMs <= Date.parse(p.checkedAt) + 2000;
       };
       return [200, { have: shaList(shas).filter(here) }];
     },

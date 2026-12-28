@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { request } from 'node:https';
 import { connect } from 'node:tls';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { start, proof } from './server.mjs';
@@ -81,6 +81,20 @@ test('a changed or deleted laptop copy is never called safe', () => world(async 
   assert.deepEqual((await call('POST', '/check', { shas: [sha(PNG)] })).ok, [sha(PNG)]);
   rmSync(path);
   assert.deepEqual((await call('POST', '/check', { shas: [sha(PNG)] })).ok, []);
+}));
+test('a damaged laptop copy is asked for again', () => world(async ({ out, call, pair, send, catalog }) => {
+  await pair();
+  await send(PNG);
+  const path = onlyPicture(out, catalog());
+  const have = async () => (await call('POST', '/have', { shas: [sha(PNG)] })).have.length;
+  assert.equal(await have(), 1);
+  writeFileSync(path, 'short');
+  assert.equal(await have(), 0);
+  writeFileSync(path, Buffer.alloc(PNG.length)); // same size, written later
+  utimesSync(path, new Date(), new Date(Date.now() + 60_000));
+  assert.equal(await have(), 0);
+  await send(PNG);
+  assert.equal(await have(), 1);
 }));
 test('private and tossed pictures are refused', () => world(async ({ pair, send }) => {
   await pair();
