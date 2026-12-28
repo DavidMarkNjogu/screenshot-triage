@@ -1,5 +1,5 @@
 name: screenshot_triage
-description: On-device screenshot triage. Day 2 - ledger and free triage.
+description: Sorts screenshots on the phone, shows deadlines, clears clutter and copies to your laptop.
 publish_to: none
 version: 0.1.0+1
 
@@ -18,6 +18,11 @@ dependencies:
   url_launcher: ^6.3.0
   google_mlkit_text_recognition: '>=0.13.0 <1.0.0'
   google_fonts: ^6.2.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  sqflite_common_ffi: ^2.3.0
 
 flutter:
   uses-material-design: true

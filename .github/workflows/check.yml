@@ -1,0 +1,78 @@
+# Tests every branch and pull request. It never publishes: only build-apk.yml on main does that.
+name: Check
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - name: Create Android shell and overlay app files
+        run: |
+          flutter create --platforms android --project-name screenshot_triage tmp_app
+          cp app/pubspec.yaml tmp_app/pubspec.yaml
+          cp app/lib/*.dart tmp_app/lib/
+          rm -f tmp_app/test/* && cp app/test/* tmp_app/test/
+      - name: Analyse and test
+        working-directory: tmp_app
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test
+      - name: Laptop program
+        run: node --test desktop/server.test.mjs
+  build:
+    # Proves that the app still builds for Android. The file is thrown away.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - name: Build
+        run: |
+          flutter create --platforms android --project-name screenshot_triage tmp_app
+          cp app/pubspec.yaml tmp_app/pubspec.yaml
+          cp app/lib/*.dart tmp_app/lib/
+          python3 tools/patch_android.py tmp_app
+          cd tmp_app && flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with: { name: app, path: tmp_app/build/app/outputs/flutter-apk/app-release.apk, retention-days: 3 }
+  phone:
+    # Uses the app on an emulated Android phone and keeps the pictures.
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      # The newest script, so a failed phone job can be run again without building the app again.
+      - uses: actions/checkout@v4
+        with: { ref: '${{ github.head_ref || github.ref_name }}' }
+      - uses: actions/download-artifact@v4
+        with: { name: app }
+      - run: pip install pillow
+      - name: Allow the emulator to use the fast mode
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          cores: 4
+          ram-size: 4096M
+          script: python3 tools/phone_test.py app-release.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: phone-pictures, path: phone, retention-days: 7 }

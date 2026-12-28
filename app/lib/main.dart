@@ -15,6 +15,11 @@ import 'package:photo_manager/photo_manager.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'cleanup.dart';
+import 'laptop.dart';
+import 'logic.dart';
+import 'pages.dart';
+
 const kBuild = int.fromEnvironment('BUILD');
 
 @pragma('vm:entry-point')
@@ -67,46 +72,6 @@ class App extends StatelessWidget {
   }
 }
 
-// ---------- Free triage rules (no AI) ----------
-final _rules = <RegExp, int>{
-  RegExp(r'scholarship|bursary|fellowship|grant|stipend|internship|hackathon|competition|challenge|apply|application|deadline|closing date|register|registration|opportunit|fully funded|vacanc|job|hiring|recruit|call for', caseSensitive: false): 2,
-  RegExp(r'\b(ksh|kes|usd|\$|eur|gbp)\s?\d|\d[\d,]*\s?(ksh|kes|usd)\b', caseSensitive: false): 1,
-  RegExp(r'https?://|www\.|\.com|\.org|\.ac\.ke|bit\.ly', caseSensitive: false): 1,
-  RegExp(r'\b\d{1,2}(st|nd|rd|th)?\s(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s\d{1,2}', caseSensitive: false): 1,
-  RegExp(r'[\w.]+@[\w.]+\.\w+'): 1,
-};
-
-({String bucket, int score, String reason}) triage(String text) {
-  final t = text.trim();
-  if (t.length < 15) return (bucket: 'toss', score: 0, reason: 'little text');
-  var s = 0;
-  final hits = <String>[];
-  _rules.forEach((re, w) {
-    if (re.hasMatch(t)) {
-      s += w;
-      hits.add(re.pattern.split('|').first);
-    }
-  });
-  final b = s >= 3 ? 'keep' : (s >= 1 ? 'maybe' : 'toss');
-  return (bucket: b, score: s, reason: hits.isEmpty ? 'no signals' : 'signals');
-}
-
-// Bulk toss never touches these: opportunities, links, dates, amounts, codes, failed reads.
-final _protect = <RegExp>[
-  _rules.keys.elementAt(0),
-  _rules.keys.elementAt(1),
-  _rules.keys.elementAt(3),
-  RegExp(r'https?://|www\.|bit\.ly|forms\.gle', caseSensitive: false),
-  RegExp(r'\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b'),
-  RegExp(r'\b(code|otp|pin|voucher|ticket|ref|reference)\b', caseSensitive: false),
-  RegExp(r'\b(?=[A-Z0-9]*[0-9])(?=[A-Z0-9]*[A-Z])[A-Z0-9]{10}\b'),
-];
-
-bool protected(Map<String, Object?> r) {
-  final t = (r['text'] as String?) ?? '';
-  return ((r['reason'] as String?) ?? '').contains('error') || _protect.any((re) => re.hasMatch(t));
-}
-
 Set<String> _tokens(String t) =>
     t.toLowerCase().split(RegExp(r'[^a-z0-9]+')).where((w) => w.length > 2).toSet();
 
@@ -142,11 +107,11 @@ class Ledger {
   Future<void> open() async {
     db = await openDatabase(
       '${await getDatabasesPath()}/ledger.db',
-      version: 4,
+      version: 5,
       onCreate: (d, _) async {
         await d.execute('CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)');
         await d.execute(
-          'CREATE TABLE shots(id TEXT PRIMARY KEY, created INT, size INT, sha TEXT, dh INT, text TEXT, bucket TEXT, score INT, reason TEXT, dup_of TEXT, status TEXT, batch INT, title TEXT, deadline TEXT, link TEXT, action TEXT)');
+          'CREATE TABLE shots(id TEXT PRIMARY KEY, created INT, size INT, sha TEXT, dh INT, text TEXT, bucket TEXT, score INT, reason TEXT, dup_of TEXT, status TEXT, batch INT, title TEXT, deadline TEXT, link TEXT, action TEXT, gone INT)');
       },
       onUpgrade: (d, o, n) async {
         if (o < 4) {
@@ -160,13 +125,103 @@ class Ledger {
             await d.execute('ALTER TABLE shots ADD COLUMN $c');
           }
         }
+        if (o < 5) await d.execute('ALTER TABLE shots ADD COLUMN gone INT'); // when its picture went to the bin
       },
     );
     await db.execute('CREATE TABLE IF NOT EXISTS marks(id TEXT PRIMARY KEY, mark TEXT)');
+    await db.execute('CREATE TABLE IF NOT EXISTS links(url TEXT PRIMARY KEY, title TEXT, due TEXT, comment TEXT, warnings TEXT)');
+    await db.execute('CREATE TABLE IF NOT EXISTS copied(sha TEXT PRIMARY KEY)');
+    await _forgetPrivate();
+  }
+
+  // Runs once, for rows saved before the privacy filter existed. Report entries stay on this phone, without the
+  // raw text, and are no longer synced: their title or link may be private too.
+  // Items you marked Keep yourself are left alone, but exportBatch never copies them if they look private.
+  Future<void> _forgetPrivate() async {
+    if ((await db.query('meta', where: "k='private_sweep'")).isNotEmpty) return;
+    final rows = await db.query('shots', columns: ['id', 'text', 'status'], where: "text != '' AND NOT (status='reviewed' AND bucket='keep')");
+    final b = db.batch();
+    for (final r in rows) {
+      final why = privateReason(r['text'] as String);
+      if (why == null) continue;
+      final change = r['status'] == 'done' ? {'bucket': 'private', 'reason': why, 'text': ''} : {'bucket': 'private', 'reason': why, 'text': '', 'dh': null, 'dup_of': null, 'status': 'auto'};
+      b.update('shots', change, where: 'id=?', whereArgs: [r['id']]);
+    }
+    b.insert('meta', {'k': 'private_sweep', 'v': '1'});
+    await b.commit(noResult: true);
+  }
+
+  Future<List<Map<String, Object?>>> forSync() => q("status='done' AND bucket != 'private'");
+
+  // You said this one is not private: forget it, and let the next scan read it in full.
+  // A report entry is kept, because Claude's title and deadline cannot be read again.
+  Future<void> notPrivate(String id) => db.transaction((t) async {
+        await t.insert('meta', {'k': 'public:$id', 'v': '1'}, conflictAlgorithm: ConflictAlgorithm.replace);
+        await t.update('shots', {'bucket': 'keep', 'reason': 'signals'}, where: "id=? AND status='done'", whereArgs: [id]);
+        await t.delete('shots', where: "id=? AND status!='done'", whereArgs: [id]);
+      });
+
+  Future<Set<String>> publicIds() async =>
+      {for (final r in await db.query('meta', where: "k LIKE 'public:%'")) (r['k'] as String).substring(7)};
+
+  Future<Map<String, String>> marks() async => {for (final m in await db.query('marks')) m['id'] as String: m['mark'] as String};
+
+  Future<Set<String>> copied() async => {for (final r in await db.query('copied')) r['sha'] as String};
+  Future<void> setCopied(Set<String> shas) => db.transaction((t) async {
+        await t.delete('copied');
+        final b = t.batch();
+        for (final s in shas) {
+          b.insert('copied', {'sha': s});
+        }
+        await b.commit(noResult: true);
+      });
+
+  /// The picture is in the phone's bin, or back from it. What was read from it stays searchable.
+  Future<void> setGone(List<String> ids, bool gone) async {
+    final b = db.batch();
+    for (final id in ids) {
+      b.update('shots', {'gone': gone ? DateTime.now().millisecondsSinceEpoch ~/ 1000 : null}, where: 'id=?', whereArgs: [id]);
+    }
+    await b.commit(noResult: true);
+  }
+
+  Future<Laptop?> laptop() async {
+    final r = await db.query('meta', where: "k='laptop'");
+    if (r.isEmpty) return null;
+    final j = jsonDecode(r.first['v'] as String) as Map<String, dynamic>;
+    return Laptop(j['address'] as String, j['fingerprint'] as String, j['token'] as String);
+  }
+
+  Future<void> setLaptop(Laptop? l) async {
+    if (l == null) {
+      await db.delete('meta', where: "k='laptop'");
+      await db.delete('copied');
+      return;
+    }
+    await db.insert('meta', {'k': 'laptop', 'v': jsonEncode({'address': l.address, 'fingerprint': l.fingerprint, 'token': l.token})}, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<Taste> taste() async => Taste(await db.query('shots', columns: ['text', 'bucket'], where: "status IN ('reviewed','done')"));
+
+  /// Sorts the waiting Maybes again with what your latest taps teach.
+  Future<int> resort() async {
+    final t = await taste();
+    if (!t.ready) return 0;
+    var n = 0;
+    final b = db.batch();
+    for (final r in await db.query('shots', columns: ['id', 'text', 'reason'], where: "bucket='maybe' AND status='auto' AND gone IS NULL")) {
+      if ('${r['reason']}'.contains('error')) continue;
+      final j = t.judge(r['text'] as String);
+      if (j.bucket == 'maybe') continue;
+      n++;
+      b.update('shots', {'bucket': j.bucket, 'reason': j.reason}, where: 'id=?', whereArgs: [r['id']]);
+    }
+    await b.commit(noResult: true);
+    return n;
   }
 
   Future<Map<String, int>> counts() async {
-    final r = await db.rawQuery('SELECT bucket, COUNT(*) c FROM shots GROUP BY bucket');
+    final r = await db.rawQuery('SELECT bucket, COUNT(*) c FROM shots WHERE gone IS NULL GROUP BY bucket');
     return {for (final x in r) x['bucket'] as String: x['c'] as int};
   }
 
@@ -194,7 +249,11 @@ class Ledger {
 
   // Builds the text-only batch for Claude. Unconfirmed (sent) items come first so nothing is lost.
   Future<(String, int, int)> exportBatch() async {
-    final rows = await q(_sendable, order: "CASE status WHEN 'sent' THEN 0 ELSE 1 END, created DESC", limit: 20);
+    final allowed = await publicIds();
+    final rows = (await q(_sendable, order: "CASE status WHEN 'sent' THEN 0 ELSE 1 END, created DESC"))
+        .where((r) => allowed.contains(r['id']) || privateReason((r['text'] as String?) ?? '') == null)
+        .take(20)
+        .toList();
     if (rows.isEmpty) return ('', 0, 0);
     final batch = ((Sqflite.firstIntValue(await db.rawQuery('SELECT MAX(batch) FROM shots')) ?? 0)) + 1;
     final b = StringBuffer(
@@ -291,6 +350,8 @@ class _HomeState extends State<Home> {
     await _refresh();
     setState(() => ready = true);
     _checkUpdate();
+    // After the first scan, new screenshots are read whenever the app opens.
+    if (inLedger > 0 && (await PhotoManager.getPermissionState(requestOption: const PermissionRequestOption())).hasAccess && mounted && !scanning) await _scan();
   }
 
   Future<void> _refresh() async {
@@ -298,10 +359,14 @@ class _HomeState extends State<Home> {
     inLedger = await ledger.total();
     final w = await ledger.db.rawQuery("SELECT reason, COUNT(*) c FROM shots WHERE bucket IN ('toss','maybe') GROUP BY reason ORDER BY c DESC LIMIT 4");
     why = w.map((r) => '${r['reason']}: ${r['c']}').toList();
-    final sm = await ledger.db.rawQuery("SELECT text FROM shots WHERE text != '' ORDER BY rowid DESC LIMIT 1");
-    if (sm.isNotEmpty) {
-      final t = (sm.first['text'] as String).replaceAll(RegExp(r'\s+'), ' ');
+    final sm = await ledger.db.rawQuery("SELECT text FROM shots WHERE text != '' ORDER BY rowid DESC LIMIT 20");
+    sample = 'none yet';
+    for (final r in sm) {
+      final raw = r['text'] as String;
+      if (privateReason(raw) != null) continue;
+      final t = raw.replaceAll(RegExp(r'\s+'), ' ');
       sample = t.length > 70 ? t.substring(0, 70) : t;
+      break;
     }
     sent = await ledger.n("status='sent'");
     done = await ledger.n("status='done'");
@@ -322,27 +387,38 @@ class _HomeState extends State<Home> {
       });
       return;
     }
-    WakelockPlus.enable();
-    await FlutterForegroundTask.requestNotificationPermission();
-    await FlutterForegroundTask.startService(
-      serviceId: 256,
-      notificationTitle: 'Screenshot Triage',
-      notificationText: 'Starting scan...',
-      callback: startCallback,
-    );
-    sw
-      ..reset()
-      ..start();
+    try {
+      WakelockPlus.enable();
+      await FlutterForegroundTask.requestNotificationPermission();
+      await FlutterForegroundTask.startService(
+        serviceId: 256,
+        notificationTitle: 'Screenshot Triage',
+        notificationText: 'Starting scan...',
+        callback: startCallback,
+      );
+      sw
+        ..reset()
+        ..start();
+      await _scanFolders();
+    } catch (e) {
+      msg = 'The scan stopped early: ${e.toString().split('\n').first}. Scan again to go on from the last save.';
+    } finally {
+      WakelockPlus.disable();
+      FlutterForegroundTask.stopService();
+      sw.stop();
+      await _refresh();
+      if (mounted) setState(() => scanning = false);
+    }
+  }
+
+  Future<void> _scanFolders() async {
     final paths = await PhotoManager.getAssetPathList(
       type: RequestType.image,
       filterOption: FilterOptionGroup(orders: [OrderOption(type: OrderOptionType.createDate, asc: false)]),
     );
     final shots = paths.where((p) => p.name.toLowerCase().contains('screenshot')).toList();
     if (shots.isEmpty) {
-      setState(() {
-        scanning = false;
-        msg = 'No Screenshots folder found.';
-      });
+      msg = 'No Screenshots folder found.';
       return;
     }
     var t = 0;
@@ -351,15 +427,27 @@ class _HomeState extends State<Home> {
     }
     setState(() => device = t);
 
+    final allowed = await ledger.publicIds();
     final known = (await ledger.db.query('shots', columns: ['id'])).map((r) => r['id'] as String).toSet();
     final shaSeen = {
-      for (final r in await ledger.db.query('shots', columns: ['id', 'sha'], where: "bucket != 'dup'")) r['sha'] as String: r['id'] as String
+      for (final r in await ledger.db.query('shots', columns: ['id', 'sha'], where: "bucket != 'dup' AND gone IS NULL")) r['sha'] as String: r['id'] as String
     };
-    final kept = (await ledger.db.query('shots', columns: ['id', 'dh', 'text'], where: "bucket != 'dup'"))
-        .map((r) => (id: r['id'] as String, dh: r['dh'] as int?, tok: _tokens((r['text'] as String?) ?? '')))
+    final kept = (await ledger.db.query('shots', columns: ['id', 'dh', 'text'], where: "bucket != 'dup' AND gone IS NULL"))
+        .map((r) => (id: r['id'] as String, dh: r['dh'] as int?, tok: _tokens((r['text'] as String?) ?? ''), facts: facts((r['text'] as String?) ?? '')))
         .toList();
     final ocr = TextRecognizer();
+    try {
+      await _readShots(shots, allowed, known, shaSeen, kept, ocr);
+    } finally {
+      await ocr.close();
+    }
+  }
+
+  Future<void> _readShots(List<AssetPathEntity> shots, Set<String> allowed, Set<String> known, Map<String, String> shaSeen,
+      List<({String id, int? dh, Set<String> tok, String facts})> kept, TextRecognizer ocr) async {
     var batch = ledger.db.batch();
+    final taste = await ledger.taste();
+    final binned = {for (final r in await ledger.db.query('shots', columns: ['id'], where: 'gone IS NOT NULL')) r['id'] as String};
 
     outer:
     for (final p in shots) {
@@ -367,6 +455,7 @@ class _HomeState extends State<Home> {
       for (var page = 0; page * 200 < n; page++) {
         for (final a in await p.getAssetListPaged(page: page, size: 200)) {
           if (since != null && a.createDateTime.isBefore(since!)) break outer;
+          if (binned.contains(a.id)) await ledger.setGone([a.id], false); // you took it back out of the bin
           if (known.contains(a.id)) continue; // already tracked
           if (processed >= limit) break outer;
           processed++;
@@ -424,32 +513,41 @@ class _HomeState extends State<Home> {
                 } finally {
                   if (tmp != null && await tmp.exists()) await tmp.delete();
                 }
-                final tok = _tokens(text);
-                String? dupOf;
-                if (dh != null) {
-                  for (final k in kept) {
-                    if (k.dh != null && _hamming(k.dh!, dh) <= 4 && tok.isNotEmpty && _jaccard(k.tok, tok) >= 0.8) {
-                      dupOf = k.id;
-                      break;
+                final why = allowed.contains(a.id) ? null : privateReason(text);
+                if (why != null) {
+                  // Only the fact that it is private is kept. The words are dropped here.
+                  row
+                    ..['bucket'] = 'private'
+                    ..['reason'] = why;
+                  shaSeen[sha] = a.id;
+                } else {
+                  final tok = _tokens(text), fact = facts(text);
+                  String? dupOf;
+                  if (dh != null) {
+                    for (final k in kept) {
+                      if (k.dh != null && _hamming(k.dh!, dh) <= 4 && tok.isNotEmpty && _jaccard(k.tok, tok) >= 0.8 && k.facts == fact) {
+                        dupOf = k.id;
+                        break;
+                      }
                     }
                   }
-                }
-                row
-                  ..['dh'] = dh
-                  ..['text'] = text;
-                if (dupOf != null) {
                   row
-                    ..['bucket'] = 'dup'
-                    ..['reason'] = 'near'
-                    ..['dup_of'] = dupOf;
-                } else {
-                  final r = triage(text);
-                  row
-                    ..['bucket'] = ocrErr != null ? 'maybe' : r.bucket
-                    ..['score'] = r.score
-                    ..['reason'] = ocrErr ?? r.reason;
-                  shaSeen[sha] = a.id;
-                  kept.add((id: a.id, dh: dh, tok: tok));
+                    ..['dh'] = dh
+                    ..['text'] = text;
+                  if (dupOf != null) {
+                    row
+                      ..['bucket'] = 'dup'
+                      ..['reason'] = 'near'
+                      ..['dup_of'] = dupOf;
+                  } else {
+                    final r = taste.judge(text);
+                    row
+                      ..['bucket'] = ocrErr != null ? 'maybe' : r.bucket
+                      ..['score'] = r.score
+                      ..['reason'] = ocrErr ?? r.reason;
+                    shaSeen[sha] = a.id;
+                    kept.add((id: a.id, dh: dh, tok: tok, facts: fact));
+                  }
                 }
               }
             }
@@ -459,6 +557,7 @@ class _HomeState extends State<Home> {
             row['bucket'] = 'maybe';
           }
           batch.insert('shots', row, conflictAlgorithm: ConflictAlgorithm.ignore);
+          if (mounted) setState(() {});
           if (processed % 25 == 0) {
             await batch.commit(noResult: true); // progress saved every 25
             batch = ledger.db.batch();
@@ -470,12 +569,6 @@ class _HomeState extends State<Home> {
       }
     }
     await batch.commit(noResult: true);
-    WakelockPlus.disable();
-    FlutterForegroundTask.stopService();
-    sw.stop();
-    await ocr.close();
-    await _refresh();
-    setState(() => scanning = false);
   }
 
   Future<void> _confirm(String q, Future<Object?> Function() act) async {
@@ -500,7 +593,7 @@ class _HomeState extends State<Home> {
     setState(() => syncMsg = 'Syncing...');
     try {
       final key = syncKey ??= await ledger.syncKey();
-      final rows = await ledger.q("status='done'");
+      final rows = await ledger.forSync();
       final items = rows
           .map((r) => {'id': r['id'], 'title': r['title'], 'deadline': r['deadline'] ?? '', 'link': r['link'], 'action': r['action'], 'bucket': r['bucket']})
           .toList();
@@ -549,8 +642,8 @@ class _HomeState extends State<Home> {
   }
 
   Future<void> _tossRest() async {
-    final rows = await ledger.q("bucket='maybe'");
-    final ids = [for (final r in rows) if (!protected(r)) r['id'] as String];
+    final rows = await ledger.q("bucket='maybe' AND gone IS NULL");
+    final ids = [for (final r in rows) if (!isProtected(r)) r['id'] as String];
     final safe = rows.length - ids.length;
     if (ids.isEmpty) return _snack('Nothing to toss. $safe maybes are protected.');
     if (!mounted) return;
@@ -610,7 +703,7 @@ class _HomeState extends State<Home> {
             children: [
               Text('Screenshot\nTriage', style: head),
               const SizedBox(height: 8),
-              const Text('Scans only your Screenshots folder. Nothing leaves this phone except the text you choose to copy.'),
+              const Text('Scans only your Screenshots folder. Images go nowhere except your own laptop, if you connect it. Text leaves only when you copy a batch, and your report when it syncs.'),
               Text('Build $kBuild', style: const TextStyle(fontSize: 12, color: Colors.black45)),
               if (updateUrl != null)
                 Card(
@@ -631,6 +724,7 @@ class _HomeState extends State<Home> {
                 _row('Maybe (your eye)', '${c['maybe'] ?? 0}'),
                 _row('Toss', '${c['toss'] ?? 0}'),
                 _row('Duplicates', '${c['dup'] ?? 0}'),
+                _row('Private, text not kept', '${c['private'] ?? 0}'),
                 _row('Sent, waiting for Claude', '${sent}'),
                 _row('In report', '${done}'),
                 if (why.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Why toss/maybe: ${why.join('  |  ')}', style: const TextStyle(fontSize: 13))),
@@ -671,7 +765,9 @@ class _HomeState extends State<Home> {
               OutlinedButton(
                 onPressed: !ready ? null : () async {
                   await Navigator.push(context, MaterialPageRoute(builder: (_) => Review(ledger: ledger)));
-                  _refresh();
+                  final n = await ledger.resort();
+                  await _refresh();
+                  if (n > 0) _snack('Your taps sorted $n more.');
                 },
                 child: Padding(padding: const EdgeInsets.all(12), child: Text('2. Review maybes (${c['maybe'] ?? 0})')),
               ),
@@ -688,6 +784,21 @@ class _HomeState extends State<Home> {
                     child: const Text('Search all'),
                   ),
                 ),
+              ]),
+              const SizedBox(height: 10),
+              Row(children: [
+                for (final (name, page) in [('Clean up', () => Cleanup(ledger: ledger)), ('Laptop', () => LaptopPage(ledger: ledger))]) ...[
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: (!ready || scanning) ? null : () async {
+                        await Navigator.push(context, MaterialPageRoute(builder: (_) => page()));
+                        _refresh();
+                      },
+                      child: Padding(padding: const EdgeInsets.all(12), child: Text(name)),
+                    ),
+                  ),
+                  if (name == 'Clean up') const SizedBox(width: 10),
+                ],
               ]),
               const SizedBox(height: 10),
               OutlinedButton(
@@ -772,7 +883,7 @@ class _ReviewState extends State<Review> {
   @override
   void initState() {
     super.initState();
-    widget.ledger.q("bucket='maybe'", order: 'created DESC').then((r) => setState(() {
+    widget.ledger.q("bucket='maybe' AND gone IS NULL", order: 'created DESC').then((r) => setState(() {
           items = r;
           loaded = true;
         }));
@@ -989,7 +1100,7 @@ class _BrowseState extends State<Browse> {
             ),
           ),
           Wrap(spacing: 6, children: [
-            for (final b in ['all', 'keep', 'maybe', 'toss'])
+            for (final b in ['all', 'keep', 'maybe', 'toss', 'private'])
               ChoiceChip(
                 label: Text(b),
                 selected: bucket == b,
@@ -1018,7 +1129,7 @@ class _BrowseState extends State<Browse> {
                 final r = rows[k];
                 return ListTile(
                   leading: SizedBox(width: 48, height: 56, child: shot(r['id'] as String, fit: BoxFit.cover, w: 120, h: 200)),
-                  title: Text(((r['text'] as String?) ?? '').replaceAll(RegExp(r'\s+'), ' '), maxLines: 2, overflow: TextOverflow.ellipsis),
+                  title: Text(r['bucket'] == 'private' ? 'Looks like: ${r['reason']}' : ((r['text'] as String?) ?? '').replaceAll(RegExp(r'\s+'), ' '), maxLines: 2, overflow: TextOverflow.ellipsis),
                   subtitle: Text('${_when(r['created'])}  |  ${r['bucket']}'),
                   onTap: () async {
                     await Navigator.push(context, MaterialPageRoute(builder: (_) => Detail(ledger: widget.ledger, row: r)));
@@ -1046,6 +1157,7 @@ class Detail extends StatelessWidget {
       if (context.mounted) Navigator.pop(context);
     }
 
+    final private = row['bucket'] == 'private';
     return Scaffold(
       appBar: AppBar(title: Text(_when(row['created']))),
       body: SafeArea(
@@ -1054,15 +1166,27 @@ class Detail extends StatelessWidget {
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(16),
-              child: SizedBox(width: double.infinity, child: SelectableText((row['text'] as String?) ?? '')),
+              child: SizedBox(width: double.infinity, child: SelectableText(private ? 'This looks like: ${row['reason']}. Its text was not saved and is never copied or synced.' : (row['text'] as String?) ?? '')),
             ),
           ),
           Padding(
             padding: const EdgeInsets.all(16),
             child: Row(children: [
-              Expanded(child: FilledButton(style: _solid(kRed), onPressed: () => set('toss'), child: const Text('Toss'))),
-              const SizedBox(width: 12),
-              Expanded(child: FilledButton(style: _solid(kGreen), onPressed: () => set('keep'), child: const Text('Keep'))),
+              if (private)
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () async {
+                      await ledger.notPrivate(id);
+                      if (context.mounted) Navigator.pop(context);
+                    },
+                    child: Text(row['status'] == 'done' ? 'Not private' : 'Not private. Then scan All, Any date'),
+                  ),
+                )
+              else ...[
+                Expanded(child: FilledButton(style: _solid(kRed), onPressed: () => set('toss'), child: const Text('Toss'))),
+                const SizedBox(width: 12),
+                Expanded(child: FilledButton(style: _solid(kGreen), onPressed: () => set('keep'), child: const Text('Keep'))),
+              ],
             ]),
           ),
         ]),
@@ -1072,52 +1196,39 @@ class Detail extends StatelessWidget {
 }
 
 // ---------- Closing soon: deadlines and links read on the phone ----------
-const _months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-const _mon = r'(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
-final _dayMonth = RegExp(r'\b(\d{1,2})(?:st|nd|rd|th)?[\s\-]+(?:of\s+)?' + _mon + r'\b\.?(?:,?\s*(20\d\d))?', caseSensitive: false);
-final _monthDay = RegExp(r'\b' + _mon + r'\b\.?\s+(\d{1,2})(?!\d)(?:st|nd|rd|th)?(?:,?\s*(20\d\d))?', caseSensitive: false);
-final _isoDate = RegExp(r'\b(20\d\d)-(\d\d)-(\d\d)\b');
-final _dueWords = RegExp(r'deadl|apply by|apply before|closes|closing|due|before|ends|until', caseSensitive: false);
-final _linkRe = RegExp(r'(?<![@\w.])(?:https?://)?(?:[a-z0-9\-]+\.)+(?:com|org|net|io|edu|ke|dev|ai|app|ly|gle|co|zm|me|tech|global)\b(?:/[^\s,)]*)?', caseSensitive: false);
-
-/// Best deadline in the text. A date with no year counts only next to a deadline word.
-DateTime? findDeadline(String t, DateTime shotAt) {
-  final found = <({DateTime d, bool due})>[];
-  void add(int at, int? y, int m, int day, {required bool hasYear}) {
-    final due = _dueWords.hasMatch(t.substring(max(0, at - 40), at));
-    if (!hasYear && !due) return;
-    var d = DateTime(y ?? shotAt.year, m, day);
-    if (d.month != m) return;
-    if (!hasYear && d.isBefore(shotAt.subtract(const Duration(days: 30)))) d = DateTime(d.year + 1, m, day);
-    found.add((d: d, due: due));
-  }
-
-  for (final x in _dayMonth.allMatches(t)) {
-    final y = int.tryParse(x[3] ?? '');
-    add(x.start, y, _months.indexOf(x[2]!.substring(0, 3).toLowerCase()) + 1, int.parse(x[1]!), hasYear: y != null);
-  }
-  for (final x in _monthDay.allMatches(t)) {
-    final y = int.tryParse(x[3] ?? '');
-    add(x.start, y, _months.indexOf(x[1]!.substring(0, 3).toLowerCase()) + 1, int.parse(x[2]!), hasYear: y != null);
-  }
-  for (final x in _isoDate.allMatches(t)) {
-    add(x.start, int.parse(x[1]!), int.parse(x[2]!), int.parse(x[3]!), hasYear: true);
-  }
-  if (found.isEmpty) return null;
-  final due = found.where((f) => f.due).toList();
-  final pool = due.isNotEmpty ? due : found;
-  pool.sort((a, b) => a.d.compareTo(b.d));
-  final today = DateUtils.dateOnly(DateTime.now());
-  return pool.firstWhere((f) => !f.d.isBefore(today), orElse: () => pool.last).d;
-}
-
 String _titleOf(String text) {
   final lines = text.split('\n').map((l) => l.trim()).where((l) => l.length > 12).toList();
   if (lines.isEmpty) return text.trim();
-  return lines.firstWhere((l) => _rules.keys.first.hasMatch(l), orElse: () => lines.first);
+  return lines.firstWhere((l) => opportunityWords.hasMatch(l), orElse: () => lines.first);
 }
 
-typedef Opp = ({String id, String title, DateTime? due, String? link, String mark});
+typedef Opp = ({String id, String title, DateTime? due, String? link, String mark, List<String> warn, String? comment});
+
+/// Every opportunity with its date: from screenshots, and from links the laptop passed on.
+Future<List<Opp>> loadOpps(Ledger ledger) async {
+  final db = ledger.db;
+  final marks = await ledger.marks();
+  final rows = await db.query('shots', where: "bucket IN ('keep','maybe')", orderBy: 'created DESC');
+  final seen = <String>{};
+  final out = <Opp>[];
+  for (final r in rows) {
+    final text = (r['text'] as String?) ?? '';
+    final done = r['status'] == 'done';
+    if (!done && (!opportunityWords.hasMatch(text) || text.contains('Triage these screenshots') || text.contains('Scans only your Screenshots'))) continue;
+    final shotAt = DateTime.fromMillisecondsSinceEpoch(((r['created'] as int?) ?? 0) * 1000);
+    final title = done ? '${r['title']}' : _titleOf(text);
+    final due = DateTime.tryParse('${r['deadline']}') ?? findDeadline(text, shotAt);
+    final id = r['id'] as String;
+    final mark = marks[id] ?? '';
+    if (mark.isEmpty && !seen.add('${title.toLowerCase()}|$due')) continue;
+    out.add((id: id, title: title, due: due, link: (r['link'] as String?) ?? linkRe.firstMatch(text)?[0], mark: mark, warn: warnings(text), comment: commentWord(text)));
+  }
+  for (final r in await db.query('links')) {
+    final id = 'link:${r['url']}', warn = (r['warnings'] as String?) ?? '';
+    out.add((id: id, title: '${r['title']}', due: DateTime.tryParse('${r['due']}'), link: r['url'] as String, mark: marks[id] ?? '', warn: warn.isEmpty ? [] : warn.split(', '), comment: r['comment'] as String?));
+  }
+  return out;
+}
 
 class Closing extends StatefulWidget {
   final Ledger ledger;
@@ -1137,23 +1248,7 @@ class _ClosingState extends State<Closing> {
   }
 
   Future<void> _load() async {
-    final db = widget.ledger.db;
-    final marks = {for (final m in await db.query('marks')) m['id'] as String: m['mark'] as String};
-    final rows = await db.query('shots', where: "bucket IN ('keep','maybe')", orderBy: 'created DESC');
-    final seen = <String>{};
-    final out = <Opp>[];
-    for (final r in rows) {
-      final text = (r['text'] as String?) ?? '';
-      final done = r['status'] == 'done';
-      if (!done && (!_rules.keys.first.hasMatch(text) || text.contains('Triage these screenshots') || text.contains('Scans only your Screenshots'))) continue;
-      final shotAt = DateTime.fromMillisecondsSinceEpoch(((r['created'] as int?) ?? 0) * 1000);
-      final title = done ? '${r['title']}' : _titleOf(text);
-      final due = DateTime.tryParse('${r['deadline']}') ?? findDeadline(text, shotAt);
-      final id = r['id'] as String;
-      final mark = marks[id] ?? '';
-      if (mark.isEmpty && !seen.add('${title.toLowerCase()}|$due')) continue;
-      out.add((id: id, title: title, due: due, link: (r['link'] as String?) ?? _linkRe.firstMatch(text)?[0], mark: mark));
-    }
+    final out = await loadOpps(widget.ledger);
     if (mounted) setState(() => all = out);
   }
 
@@ -1205,9 +1300,9 @@ class _ClosingState extends State<Closing> {
                             margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                             child: Column(children: [
                               ListTile(
-                                leading: SizedBox(width: 48, height: 72, child: shot(o.id, fit: BoxFit.cover, w: 120, h: 200)),
+                                leading: SizedBox(width: 48, height: 72, child: o.id.startsWith('link:') ? const Icon(Icons.link) : shot(o.id, fit: BoxFit.cover, w: 120, h: 200)),
                                 title: Text(o.title, maxLines: 2, overflow: TextOverflow.ellipsis),
-                                subtitle: Text('${o.due == null ? 'No date found' : '${o.due.toString().substring(0, 10)}  (${days == 0 ? 'today' : '$days days'})'}${o.link == null ? '' : '\n${o.link}'}'),
+                                subtitle: Text('${o.due == null ? 'No date found' : '${o.due.toString().substring(0, 10)}  (${days == 0 ? 'today' : '$days days'})'}${o.link == null ? '' : '\n${o.link}'}${o.comment == null ? '' : '\nComment to get the link: ${o.comment}'}${o.warn.isEmpty ? '' : '\nCheck first: ${o.warn.join(', ')}'}'),
                                 onTap: () async {
                                   final r = await widget.ledger.db.query('shots', where: 'id=?', whereArgs: [o.id]);
                                   if (!context.mounted || r.isEmpty) return;

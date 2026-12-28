@@ -5,3 +5,8 @@ build/
 .idea/
 android/
 ios/
+.env
+.env.*
+!.env.example
+*.jks
+.visual/
