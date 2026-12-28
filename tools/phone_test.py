@@ -33,6 +33,11 @@ def nodes():
                 label = (a.get('content-desc') or a.get('text') or '').replace('&#10;', '\n')
                 b = list(map(int, re.findall(r'\d+', a['bounds'])))
                 if label: found.append((label, (b[0] + b[2]) // 2, (b[1] + b[3]) // 2))
+            stuck = next((n for n in found if n[0] == 'Wait'), None)
+            if stuck and any("isn't responding" in n[0] and 'triage' not in n[0].lower() for n in found):
+                sh('shell', 'input', 'tap', str(stuck[1]), str(stuck[2]))  # the emulator's own apps, not ours
+                time.sleep(3)
+                continue
             return found
         time.sleep(2)
     return []
@@ -76,6 +81,7 @@ for _ in range(20):
     time.sleep(3)
 else:
     sys.exit(f"FAILED: Android lists {listed()!r}. Files: {sh('shell', 'ls -l /sdcard/Pictures/Screenshots')!r}. Scan said: {said!r}")
+sh('shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1')
 print(sh('install', '-r', '-g', sys.argv[1]).decode())
 sh('shell', 'monkey', '-p', PKG, '-c', 'android.intent.category.LAUNCHER', '1')
 see('Tracked in ledger', wait=90)
