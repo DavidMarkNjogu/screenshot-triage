@@ -51,5 +51,5 @@ Expected: `completed  success`. It analyses the code and runs the tests. It does
 ## Decisions (28 Dec 2026)
 
 - A chat screenshot is private only when it has no opportunity words, because many opportunities arrive in chats.
-- The first start after the update also cleans old rows. Report entries stay, without their raw text. Items marked Keep by hand are left alone, but private-looking ones are no longer copied.
+- The first start after the update also cleans old rows. Report entries stay on the phone without their raw text, and are no longer synced. Items marked Keep by hand are left alone, but private-looking ones are no longer copied.
 - "closes next Friday" gives no date, because people mean different Fridays by it.

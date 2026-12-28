@@ -128,7 +128,8 @@ class Ledger {
     await _forgetPrivate();
   }
 
-  // Runs once, for rows saved before the privacy filter existed. Report entries stay, without the raw text.
+  // Runs once, for rows saved before the privacy filter existed. Report entries stay on this phone, without the
+  // raw text, and are no longer synced: their title or link may be private too.
   // Items you marked Keep yourself are left alone, but exportBatch never copies them if they look private.
   Future<void> _forgetPrivate() async {
     if ((await db.query('meta', where: "k='private_sweep'")).isNotEmpty) return;
@@ -137,17 +138,21 @@ class Ledger {
     for (final r in rows) {
       final why = privateReason(r['text'] as String);
       if (why == null) continue;
-      final change = r['status'] == 'done' ? {'text': ''} : {'bucket': 'private', 'reason': why, 'text': '', 'dh': null, 'dup_of': null, 'status': 'auto'};
+      final change = r['status'] == 'done' ? {'bucket': 'private', 'reason': why, 'text': ''} : {'bucket': 'private', 'reason': why, 'text': '', 'dh': null, 'dup_of': null, 'status': 'auto'};
       b.update('shots', change, where: 'id=?', whereArgs: [r['id']]);
     }
     b.insert('meta', {'k': 'private_sweep', 'v': '1'});
     await b.commit(noResult: true);
   }
 
+  Future<List<Map<String, Object?>>> forSync() => q("status='done' AND bucket != 'private'");
+
   // You said this one is not private: forget it, and let the next scan read it in full.
+  // A report entry is kept, because Claude's title and deadline cannot be read again.
   Future<void> notPrivate(String id) => db.transaction((t) async {
         await t.insert('meta', {'k': 'public:$id', 'v': '1'}, conflictAlgorithm: ConflictAlgorithm.replace);
-        await t.delete('shots', where: 'id=?', whereArgs: [id]);
+        await t.update('shots', {'bucket': 'keep', 'reason': 'signals'}, where: "id=? AND status='done'", whereArgs: [id]);
+        await t.delete('shots', where: "id=? AND status!='done'", whereArgs: [id]);
       });
 
   Future<Set<String>> publicIds() async =>
@@ -520,7 +525,7 @@ class _HomeState extends State<Home> {
     setState(() => syncMsg = 'Syncing...');
     try {
       final key = syncKey ??= await ledger.syncKey();
-      final rows = await ledger.q("status='done'");
+      final rows = await ledger.forSync();
       final items = rows
           .map((r) => {'id': r['id'], 'title': r['title'], 'deadline': r['deadline'] ?? '', 'link': r['link'], 'action': r['action'], 'bucket': r['bucket']})
           .toList();
@@ -1089,7 +1094,7 @@ class Detail extends StatelessWidget {
                       await ledger.notPrivate(id);
                       if (context.mounted) Navigator.pop(context);
                     },
-                    child: const Text('Not private. Then scan All, Any date'),
+                    child: Text(row['status'] == 'done' ? 'Not private' : 'Not private. Then scan All, Any date'),
                   ),
                 )
               else ...[
