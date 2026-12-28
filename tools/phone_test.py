@@ -8,11 +8,19 @@ os.makedirs(OUT, exist_ok=True)
 sh = lambda *a: subprocess.run(['adb', *a], capture_output=True, timeout=90).stdout
 font = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', 46)
 
+def put(*a):
+    # The emulator's storage appears a little after the phone has started.
+    for _ in range(30):
+        p = subprocess.run(['adb', *a], capture_output=True, text=True, timeout=90)
+        if p.returncode == 0 and 'rror' not in p.stdout + p.stderr: return
+        time.sleep(3)
+    sys.exit(f'FAILED: adb {a}: {p.stdout} {p.stderr}')
+
 def picture(name, text, color):
     im = Image.new('RGB', (1080, 1600), color)
     ImageDraw.Draw(im).multiline_text((60, 200), text, font=font, fill='black', spacing=24)
     im.save(name)
-    sh('push', name, f'/sdcard/Pictures/Screenshots/{name}')
+    put('push', name, f'/sdcard/Pictures/Screenshots/{name}')
 
 def nodes():
     for _ in range(4):
@@ -52,20 +60,22 @@ def tap(text, **k):
 
 def count(): return len(sh('shell', 'ls', '/sdcard/Pictures/Screenshots').decode().split())
 
-sh('shell', 'mkdir', '-p', '/sdcard/Pictures/Screenshots')
+put('shell', 'mkdir -p /sdcard/Pictures/Screenshots && touch /sdcard/Pictures/Screenshots/.ready && rm /sdcard/Pictures/Screenshots/.ready')
 picture('Screenshot_1.png', 'KIJANI BURSARY 2027\n\nApply by 20 January 2030\nhttps://example.org/apply', '#cfe8dc')
 time.sleep(1)
-sh('shell', 'cp', '/sdcard/Pictures/Screenshots/Screenshot_1.png', '/sdcard/Pictures/Screenshots/Screenshot_2.png')
+put('shell', 'cp', '/sdcard/Pictures/Screenshots/Screenshot_1.png', '/sdcard/Pictures/Screenshots/Screenshot_2.png')
 picture('Screenshot_3.png', 'Your verification code is\n482913', '#ffffff')
 picture('Screenshot_4.png', 'when the lecturer says\nthis will not be on the exam', '#ffe9b0')
-def listed(): return sh('shell', 'content', 'query', '--uri', 'content://media/external/images/media', '--projection', '_display_name').decode().count('Screenshot_')
+def listed(): return sh('shell', 'content query --uri content://media/external/images/media --projection _display_name').decode()
 for _ in range(20):
     for k in range(1, 5):
-        sh('shell', 'content', 'call', '--uri', 'content://media', '--method', 'scan_file', '--arg', f'/storage/emulated/0/Pictures/Screenshots/Screenshot_{k}.png')
-    if listed() == 4: break
-    time.sleep(2)
+        path = f'/storage/emulated/0/Pictures/Screenshots/Screenshot_{k}.png'
+        sh('shell', f'am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{path}')
+    said = sh('shell', 'content call --uri content://media --method scan_volume --arg external_primary').decode()
+    if listed().count('Screenshot_') == 4: break
+    time.sleep(3)
 else:
-    sys.exit(f'Android lists {listed()} of the 4 test pictures')
+    sys.exit(f"FAILED: Android lists {listed()!r}. Files: {sh('shell', 'ls -l /sdcard/Pictures/Screenshots')!r}. Scan said: {said!r}")
 print(sh('install', '-r', '-g', sys.argv[1]).decode())
 sh('shell', 'monkey', '-p', PKG, '-c', 'android.intent.category.LAUNCHER', '1')
 see('Tracked in ledger', wait=90)
