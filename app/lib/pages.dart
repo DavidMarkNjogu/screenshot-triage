@@ -12,7 +12,7 @@ import 'main.dart';
 
 const _atOnce = 300; // Android asks once for each group this size
 
-String sizeOf(Iterable<Row> rows) {
+String sizeOf(Iterable<Shot> rows) {
   final mb = rows.fold<int>(0, (n, r) => n + ((r['size'] as int?) ?? 0)) / 1e6;
   return mb >= 1000 ? '${(mb / 1000).toStringAsFixed(1)} GB' : '${mb.toStringAsFixed(mb < 10 ? 1 : 0)} MB';
 }
@@ -86,7 +86,7 @@ class PileView extends StatefulWidget {
 }
 
 class _PileViewState extends State<PileView> {
-  late List<Row> rows = widget.pile.rows;
+  late List<Shot> rows = widget.pile.rows;
   // "Probably junk" is only a guess, so nothing there is picked for you.
   late Set<String> picked = widget.pile.title == 'Probably junk' ? {} : {for (final r in rows.take(_atOnce)) r['id'] as String};
   bool busy = false;

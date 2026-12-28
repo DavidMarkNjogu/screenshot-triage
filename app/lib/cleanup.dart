@@ -3,15 +3,15 @@ import 'dart:math';
 
 import 'logic.dart';
 
-typedef Row = Map<String, Object?>;
-typedef Pile = ({String title, String why, List<Row> rows, bool needsLaptop});
+typedef Shot = Map<String, Object?>;
+typedef Pile = ({String title, String why, List<Shot> rows, bool needsLaptop});
 
 /// Sorts screenshots that could go into piles. Each one appears once. Anything already in the bin,
 /// anything private, and anything you marked Saved or Applied is left out.
-List<Pile> cleanupPiles(List<Row> all, Map<String, String> marks, DateTime now, {Set<String> onLaptop = const {}}) {
+List<Pile> cleanupPiles(List<Shot> all, Map<String, String> marks, DateTime now, {Set<String> onLaptop = const {}}) {
   final rows = [for (final r in all) if (r['gone'] == null) r];
   final here = {for (final r in rows) r['id'] as String: r};
-  final copies = <Row>[], near = <Row>[], mine = <Row>[], guessed = <Row>[], expired = <Row>[], copied = <Row>[];
+  final copies = <Shot>[], near = <Shot>[], mine = <Shot>[], guessed = <Shot>[], expired = <Shot>[], copied = <Shot>[];
   final lately = DateTime(now.year, now.month, now.day - 7);
   for (final r in rows) {
     final mark = marks[r['id']] ?? '';
@@ -55,7 +55,7 @@ class Taste {
 
   static Set<String> words(String t) => t.toLowerCase().split(RegExp(r'[^a-z0-9]+')).where((w) => w.length > 2 && !RegExp(r'^\d+$').hasMatch(w)).toSet();
 
-  Taste(Iterable<Row> rows) {
+  Taste(Iterable<Shot> rows) {
     for (final r in rows) {
       final keep = r['bucket'] == 'keep';
       if (!keep && r['bucket'] != 'toss') continue;

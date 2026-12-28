@@ -2,9 +2,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:screenshot_triage/cleanup.dart';
 
 final now = DateTime(2026, 12, 28);
-Row row(String id, String bucket, {String text = 'just a joke here', String status = 'auto', String reason = 'no signals', String? of, int? gone}) =>
+Shot row(String id, String bucket, {String text = 'just a joke here', String status = 'auto', String reason = 'no signals', String? of, int? gone}) =>
     {'id': id, 'sha': 'sha-$id', 'bucket': bucket, 'text': text, 'status': status, 'reason': reason, 'dup_of': of, 'gone': gone, 'created': DateTime(2026, 11, 2).millisecondsSinceEpoch ~/ 1000, 'size': 1};
-Map<String, List<String>> piles(List<Row> rows, {Map<String, String> marks = const {}, Set<String> laptop = const {}}) =>
+Map<String, List<String>> piles(List<Shot> rows, {Map<String, String> marks = const {}, Set<String> laptop = const {}}) =>
     {for (final p in cleanupPiles(rows, marks, now, onLaptop: laptop)) if (p.rows.isNotEmpty) p.title: [for (final r in p.rows) r['id'] as String]};
 
 void main() {
