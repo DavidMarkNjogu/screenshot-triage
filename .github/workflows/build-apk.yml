@@ -20,12 +20,13 @@ jobs:
         run: |
           flutter create --platforms android --project-name screenshot_triage tmp_app
           cp app/pubspec.yaml tmp_app/pubspec.yaml
-          cp app/lib/main.dart tmp_app/lib/main.dart
+          cp app/lib/*.dart tmp_app/lib/
+          rm -f tmp_app/test/* && cp app/test/* tmp_app/test/
           python3 tools/patch_android.py tmp_app
           if [ -n "$KS_PASS" ]; then openssl enc -d -aes-256-cbc -pbkdf2 -in tools/upload.jks.enc -out tmp_app/android/app/upload.jks -pass env:KS_PASS; fi
       - name: Build
         working-directory: tmp_app
-        run: flutter pub get && flutter build apk --release --dart-define=BUILD=${{ github.run_number }}
+        run: flutter pub get && flutter test && flutter build apk --release --dart-define=BUILD=${{ github.run_number }}
       - name: Publish release (only when signed with the permanent key)
         if: ${{ env.KS_PASS != '' }}
         uses: softprops/action-gh-release@v2

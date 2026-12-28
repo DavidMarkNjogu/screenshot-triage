@@ -1,0 +1,56 @@
+{
+  "note": "Used by social-link-aggregator (JavaScript) and screenshot-triage (Dart). Keep both copies identical. Every example is invented.",
+  "deadlines": [
+    ["Deadline: 15 January 2027", "2026-12-20", "2026-12-28", "2027-01-15"],
+    ["Apply by Jan 5", "2026-12-20", "2026-12-28", "2027-01-05"],
+    ["Closing date 28/02/2027", "2026-12-20", "2026-12-28", "2027-02-28"],
+    ["Deadline 05/03/2027", "2026-12-20", "2026-12-28", "2027-03-05"],
+    ["Deadline 03/25/2027", "2026-12-20", "2026-12-28", "2027-03-25"],
+    ["Deadline 9.1.27", "2026-12-20", "2026-12-28", "2027-01-09"],
+    ["Applications close on 2027-04-30", "2026-12-20", "2026-12-28", "2027-04-30"],
+    ["This one closes Friday", "2026-11-02", "2026-12-28", "2026-11-06"],
+    ["Registration ends tomorrow", "2026-12-28", "2026-12-28", "2026-12-29"],
+    ["Closes tonight!", "2026-12-28", "2026-12-28", "2026-12-28"],
+    ["Closes next Friday", "2026-11-02", "2026-12-28", null],
+    ["See you on Friday", "2026-11-02", "2026-12-28", null],
+    ["Out with friends 12 May", "2026-11-02", "2026-12-28", null],
+    ["Best weekends 14 March", "2026-11-02", "2026-12-28", null],
+    ["Deadline 31 February 2027", "2026-12-20", "2026-12-28", null],
+    ["Deadline 45/13/2027", "2026-12-20", "2026-12-28", null],
+    ["Call us on 0712-34-56", "2026-12-20", "2026-12-28", null],
+    ["Applications open 1 Jan 2027, deadline 30 Jan 2027", "2026-12-20", "2026-12-28", "2027-01-30"],
+    ["Deadline 1 Dec 2026, extended deadline 10 Jan 2027", "2026-12-20", "2026-12-28", "2027-01-10"],
+    ["Deadline was 1 March 2025", "2025-02-01", "2026-12-28", "2025-03-01"],
+    ["Nothing to see here", "2026-12-20", "2026-12-28", null]
+  ],
+  "private": [
+    ["TLR7XK29QP Confirmed. Ksh500.00 sent to JANE DOE on 3/12/26 at 4:10 PM. New M-PESA balance is Ksh20.00", "payment message"],
+    ["Your verification code is 482913. Do not share it.", "one-time code"],
+    ["482913 is your Example login code", "one-time code"],
+    ["National ID: 00000000", "ID or card number"],
+    ["4000 0000 0000 0000", "ID or card number"],
+    ["wifi password: hunter2", "password"],
+    ["Mum last seen today at 10:14 Have you eaten? Type a message", "chat"],
+    ["Study group last seen today at 10:14 Apply for this bursary, deadline Friday", null],
+    ["Fully funded fellowship. Attach your National ID and passport photo. Deadline 5 Jan", null],
+    ["Registration fee Ksh 200, pay via M-Pesa paybill 000000", null],
+    ["Use code STUDENT for the hackathon. Registration confirmed for all teams", null],
+    ["Application CONFIRMED places: 200 bursary slots", null]
+  ],
+  "warnings": [
+    ["Fully funded summit in Dubai! Registration fee $50", ["says fully funded but mentions a fee"]],
+    ["Fully funded. No application fee.", []],
+    ["Fully-funded scholarship, visa fees are covered", []],
+    ["Registration fee: Ksh 300", ["mentions a fee"]],
+    ["Comment LINK and I will send it", ["link only after commenting"]],
+    ["Apply here bit.ly/abc", ["short link hides the real site"]],
+    ["Apply at example.org", []]
+  ],
+  "commentWords": [
+    ["Comment LINK to get all the links in your DM", "LINK"],
+    ["COMMENT \"Resource\" to have them sent over", "Resource"],
+    ["Drop the word JOBS below", "JOBS"],
+    ["Leave a comment and tell me what you think", null],
+    ["I love this comment section", null]
+  ]
+}

@@ -1,0 +1,28 @@
+# Tests every branch and pull request. It never publishes: only build-apk.yml on main does that.
+name: Check
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - name: Create Android shell and overlay app files
+        run: |
+          flutter create --platforms android --project-name screenshot_triage tmp_app
+          cp app/pubspec.yaml tmp_app/pubspec.yaml
+          cp app/lib/*.dart tmp_app/lib/
+          rm -f tmp_app/test/* && cp app/test/* tmp_app/test/
+      - name: Analyse and test
+        working-directory: tmp_app
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test

@@ -11,3 +11,11 @@ Builds are made by GitHub Actions on every push to `main`.
 ## Web report
 
 `viewer/index.html` is a static page that shows the synced report on a laptop. Open it, paste the web sync key from the app, and the report loads. Only titles, deadlines, links and actions of items in the report are synced. Screenshots and OCR text of other items never leave the phone.
+
+## Private screenshots
+
+Payment messages, login codes, ID and card numbers, passwords and personal chats are recognised on the phone and marked Private. Their text is not saved, copied or synced. The rules can miss some, so look at a batch before you paste it anywhere. If one is marked by mistake, open it from **Search all > private** and tap **Not private**.
+
+## For developers
+
+Rules live in `app/lib/logic.dart`, screens in `app/lib/main.dart`. Start with [docs/handoff/START-HERE.md](docs/handoff/START-HERE.md).
