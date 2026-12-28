@@ -557,6 +557,7 @@ class _HomeState extends State<Home> {
             row['bucket'] = 'maybe';
           }
           batch.insert('shots', row, conflictAlgorithm: ConflictAlgorithm.ignore);
+          if (mounted) setState(() {});
           if (processed % 25 == 0) {
             await batch.commit(noResult: true); // progress saved every 25
             batch = ledger.db.batch();

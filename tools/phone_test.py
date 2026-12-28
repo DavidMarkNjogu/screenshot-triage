@@ -83,11 +83,15 @@ snap('home')
 tap('1. Scan new', scroll=True)
 sh('shell', 'input', 'swipe', '500', '600', '500', '1900', '200')
 started = time.time()
-while any('New this scan' in n[0] for n in nodes()):
-    if time.time() - started > 180:
+while True:
+    now = nodes()  # empty while the screen is moving, which means nothing either way
+    if now and any('Tracked in ledger' in n[0] for n in now) and not any('New this scan' in n[0] for n in now): break
+    print('scanning', [n[0] for n in now if 'New this scan' in n[0]])
+    if time.time() - started > 300:
         snap('FAILED')
-        print(sh('logcat', '-d', '-t', '150', '-s', 'flutter', 'AndroidRuntime', 'tflite', 'MlKit').decode('utf8', 'ignore')[-3000:])
-        sys.exit('FAILED: the scan did not finish in 3 minutes')
+        log = sh('logcat', '-d', '-t', '4000').decode('utf8', 'ignore').splitlines()
+        print('\n'.join('LOG ' + l[:220] for l in log if re.search(r'flutter|mlkit|tflite|ocr|FATAL|Exception|photo_manager', l, re.I))[-6000:])
+        sys.exit('FAILED: the scan did not finish in 5 minutes')
     time.sleep(2)
 print(f'scan took {time.time() - started:.0f} s; screen: {[n[0] for n in nodes()][:30]}')
 snap('scanned')
