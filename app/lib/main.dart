@@ -433,7 +433,7 @@ class _HomeState extends State<Home> {
       for (final r in await ledger.db.query('shots', columns: ['id', 'sha'], where: "bucket != 'dup' AND gone IS NULL")) r['sha'] as String: r['id'] as String
     };
     final kept = (await ledger.db.query('shots', columns: ['id', 'dh', 'text'], where: "bucket != 'dup' AND gone IS NULL"))
-        .map((r) => (id: r['id'] as String, dh: r['dh'] as int?, tok: _tokens((r['text'] as String?) ?? '')))
+        .map((r) => (id: r['id'] as String, dh: r['dh'] as int?, tok: _tokens((r['text'] as String?) ?? ''), facts: facts((r['text'] as String?) ?? '')))
         .toList();
     final ocr = TextRecognizer();
     try {
@@ -444,7 +444,7 @@ class _HomeState extends State<Home> {
   }
 
   Future<void> _readShots(List<AssetPathEntity> shots, Set<String> allowed, Set<String> known, Map<String, String> shaSeen,
-      List<({String id, int? dh, Set<String> tok})> kept, TextRecognizer ocr) async {
+      List<({String id, int? dh, Set<String> tok, String facts})> kept, TextRecognizer ocr) async {
     var batch = ledger.db.batch();
     final taste = await ledger.taste();
     final binned = {for (final r in await ledger.db.query('shots', columns: ['id'], where: 'gone IS NOT NULL')) r['id'] as String};
@@ -521,11 +521,11 @@ class _HomeState extends State<Home> {
                     ..['reason'] = why;
                   shaSeen[sha] = a.id;
                 } else {
-                  final tok = _tokens(text);
+                  final tok = _tokens(text), fact = facts(text);
                   String? dupOf;
                   if (dh != null) {
                     for (final k in kept) {
-                      if (k.dh != null && _hamming(k.dh!, dh) <= 4 && tok.isNotEmpty && _jaccard(k.tok, tok) >= 0.8) {
+                      if (k.dh != null && _hamming(k.dh!, dh) <= 4 && tok.isNotEmpty && _jaccard(k.tok, tok) >= 0.8 && k.facts == fact) {
                         dupOf = k.id;
                         break;
                       }
@@ -546,7 +546,7 @@ class _HomeState extends State<Home> {
                       ..['score'] = r.score
                       ..['reason'] = ocrErr ?? r.reason;
                     shaSeen[sha] = a.id;
-                    kept.add((id: a.id, dh: dh, tok: tok));
+                    kept.add((id: a.id, dh: dh, tok: tok, facts: fact));
                   }
                 }
               }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { request } from 'node:https';
+import { connect } from 'node:tls';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -98,6 +99,31 @@ test('the list and the bin reach the catalog, and formulas cannot run', () => wo
   assert.deepEqual(f.places.map((p) => [p.node, p.state]), [['laptop', 'checked'], ['phone', 'in bin']]);
   assert.equal((await call('POST', '/list', { items: 5 })).status, 400);
   assert.equal((await call('POST', '/have', { shas: ['../../x'] })).status, 400);
+}));
+test('a broken or stalled request from a stranger stops nothing', () => world(async ({ call, pair, send, server }) => {
+  await pair();
+  const raw = (text) => { const c = connect({ host: '127.0.0.1', port: server().port, rejectUnauthorized: false }, () => c.write(text)); c.on('error', () => {}); return c; };
+  const open = [raw('GET // HTTP/1.1\r\nHost: x\r\n\r\n'), raw('POST /pair HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{')];
+  await new Promise((r) => setTimeout(r, 300));
+  const t = Date.now();
+  assert.equal((await send(PNG)).copied, true);
+  assert.ok(Date.now() - t < 3000);
+  assert.equal((await call('GET', '/constructor')).status, 404);
+  for (const c of open) c.destroy();
+}));
+test('a catalog damaged by a power cut is restored from its backup', () => world(async ({ out, call, pair, send, restart }) => {
+  await pair();
+  await send(PNG);
+  await restart(); // a good start makes the backup
+  for (const f of ['catalog.json', '.private/phones.json']) writeFileSync(join(out, f), '');
+  await restart();
+  assert.deepEqual((await call('POST', '/check', { shas: [sha(PNG)] })).ok, [sha(PNG)]);
+}));
+test('two uploads at once both reach the catalog', () => world(async ({ call, pair, send }) => {
+  await pair();
+  const many = Array.from({ length: 6 }, (_, k) => Buffer.concat([PNG, Buffer.from([k])]));
+  await Promise.all(many.map((b) => send(b)));
+  assert.equal((await call('POST', '/check', { shas: many.map(sha) })).ok.length, 6);
 }));
 test('links from the Instagram tool are passed on', () => {
   const dir = mkdtempSync(join(tmpdir(), 'st-in-'));

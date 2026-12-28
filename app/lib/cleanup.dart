@@ -4,7 +4,8 @@ import 'dart:math';
 import 'logic.dart';
 
 typedef Shot = Map<String, Object?>;
-typedef Pile = ({String title, String why, List<Shot> rows, bool needsLaptop});
+/// `ticked`: safe enough to be picked for you. The other piles start with nothing picked.
+typedef Pile = ({String title, String why, List<Shot> rows, bool needsLaptop, bool ticked});
 
 /// Sorts screenshots that could go into piles. Each one appears once. Anything already in the bin,
 /// anything private, and anything you marked Saved or Applied is left out.
@@ -20,7 +21,11 @@ List<Pile> cleanupPiles(List<Shot> all, Map<String, String> marks, DateTime now,
     if (r['bucket'] == 'dup') {
       final first = here[r['dup_of']];
       if (first == null || first['bucket'] == 'dup') continue; // never clear a copy whose original is not here
-      (r['reason'] == 'exact' ? copies : near).add(r);
+      if (r['reason'] == 'exact') {
+        copies.add(r);
+      } else if (facts(text) == facts((first['text'] as String?) ?? '')) {
+        near.add(r);
+      }
     } else if (r['bucket'] == 'toss') {
       if (r['status'] != 'auto') {
         mine.add(r);
@@ -29,7 +34,7 @@ List<Pile> cleanupPiles(List<Shot> all, Map<String, String> marks, DateTime now,
       }
     } else if (r['bucket'] == 'keep' || r['bucket'] == 'maybe') {
       final shotAt = DateTime.fromMillisecondsSinceEpoch(((r['created'] as int?) ?? 0) * 1000);
-      final due = DateTime.tryParse('${r['deadline']}') ?? (opportunityWords.hasMatch(text) ? findDeadline(text, shotAt, now: now) : null);
+      final due = DateTime.tryParse('${r['deadline']}') ?? (opportunityWords.hasMatch(text) ? passedDeadline(text, shotAt, now) : null);
       if (due != null && due.isBefore(lately)) {
         expired.add(r);
       } else if (onLaptop.contains(r['sha'])) {
@@ -38,12 +43,12 @@ List<Pile> cleanupPiles(List<Shot> all, Map<String, String> marks, DateTime now,
     }
   }
   return [
-    (title: 'Exact copies', why: 'The same picture is still here once.', rows: copies, needsLaptop: false),
-    (title: 'Tossed by you', why: 'You already said no to these.', rows: mine, needsLaptop: false),
-    (title: 'Nearly the same', why: 'Looks and reads almost like another one that stays.', rows: near, needsLaptop: false),
-    (title: 'Deadline has passed', why: 'The date in the picture was over a week ago.', rows: expired, needsLaptop: false),
-    (title: 'Kept and copied to the laptop', why: 'The laptop copy is checked again first. The text stays searchable here.', rows: copied, needsLaptop: true),
-    (title: 'Probably junk', why: 'The app found nothing useful. Look through these.', rows: guessed, needsLaptop: false),
+    (title: 'Exact copies', why: 'The same picture is still here once.', rows: copies, needsLaptop: false, ticked: true),
+    (title: 'Tossed by you', why: 'You already said no to these.', rows: mine, needsLaptop: false, ticked: true),
+    (title: 'Nearly the same', why: 'Looks and reads almost like another one that stays.', rows: near, needsLaptop: false, ticked: false),
+    (title: 'Deadline has passed', why: 'The date in the picture was over a week ago.', rows: expired, needsLaptop: false, ticked: false),
+    (title: 'Kept and copied to the laptop', why: 'The laptop copy is checked again first. The text stays searchable here.', rows: copied, needsLaptop: true, ticked: false),
+    (title: 'Probably junk', why: 'The app found nothing useful. Look through these.', rows: guessed, needsLaptop: false, ticked: false),
   ];
 }
 

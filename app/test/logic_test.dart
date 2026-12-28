@@ -34,7 +34,7 @@ void main() {
     expect(triage('Just a funny picture of a cat').bucket, 'toss');
   });
   test('bulk toss protects links, dates, amounts and failed reads', () {
-    for (final t in ['see https://example.org', 'on 5/1/2027', 'Ksh 500', 'your ticket']) {
+    for (final t in ['see https://example.org', 'send CV to hr@firm.co.ke', 'join t.me/openings', 'on 5/1/2027', 'Ksh 500', 'your ticket']) {
       expect(isProtected({'text': t}), isTrue, reason: t);
     }
     expect(isProtected({'text': '', 'reason': 'ocr error: x'}), isTrue);

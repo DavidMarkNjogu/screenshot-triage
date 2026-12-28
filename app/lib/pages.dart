@@ -87,12 +87,12 @@ class PileView extends StatefulWidget {
 
 class _PileViewState extends State<PileView> {
   late List<Shot> rows = widget.pile.rows;
-  // "Probably junk" is only a guess, so nothing there is picked for you.
-  late Set<String> picked = widget.pile.title == 'Probably junk' ? {} : {for (final r in rows.take(_atOnce)) r['id'] as String};
+  late Set<String> picked = !widget.pile.ticked ? {} : {for (final r in rows.take(_atOnce)) r['id'] as String};
   bool busy = false;
 
   Future<void> _bin() async {
     setState(() => busy = true);
+    _same.clear();
     try {
       var ids = picked.toList();
       final asked = ids.length;
@@ -106,8 +106,10 @@ class _PileViewState extends State<PileView> {
       }
       final assets = <AssetEntity>[];
       for (final id in ids) {
-        final original = byId[id]!['bucket'] == 'dup' ? byId[id]!['dup_of'] as String : null;
-        if (original != null && !await _stillHere(original)) continue;
+        // The picture must still be the one that was scanned, and so must the one that stays.
+        final row = byId[id]!;
+        if (row['bucket'] == 'dup' && !await _unchanged(row['dup_of'] as String)) continue;
+        if (await _shaNow(id) != row['sha']) continue;
         final a = await AssetEntity.fromId(id);
         if (a != null) assets.add(a);
       }
@@ -144,7 +146,18 @@ class _PileViewState extends State<PileView> {
     }
   }
 
-  Future<bool> _stillHere(String id) async => await (await AssetEntity.fromId(id))?.exists ?? false;
+  Future<String?> _shaNow(String id) async {
+    final a = await AssetEntity.fromId(id);
+    if (a == null || !await a.exists) return null;
+    final bytes = await a.originBytes;
+    return bytes == null ? null : sha1.convert(bytes).toString();
+  }
+
+  final _same = <String, bool>{};
+  Future<bool> _unchanged(String id) async {
+    final r = await widget.ledger.db.query('shots', columns: ['sha'], where: 'id=? AND gone IS NULL', whereArgs: [id]);
+    return _same[id] ??= r.isNotEmpty && await _shaNow(id) == r.first['sha'];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -204,9 +217,13 @@ class _PileViewState extends State<PileView> {
 /// Copies kept screenshots to the laptop, sends the list, and fetches saved links. Returns what happened.
 Future<String> copyToLaptop(Ledger l, Laptop laptop, {void Function(int, int)? progress}) async {
   final public = await l.publicIds();
+  bool unread(Map<String, Object?> r) => ((r['text'] as String?) ?? '').trim().isEmpty || '${r['reason']}'.contains('error');
+  var blank = 0;
   final rows = [
     for (final r in await l.q("bucket='keep' AND gone IS NULL AND sha != ''", order: 'created DESC'))
-      if (public.contains(r['id']) || privateReason((r['text'] as String?) ?? '') == null) r,
+      if (public.contains(r['id']) || privateReason((r['text'] as String?) ?? '') == null)
+        // With no text there is no way to tell whether it is private, so it stays on the phone.
+        if (!unread(r)) r else if (blank++ < 0) r,
   ];
   final have = await laptop.have({for (final r in rows) r['sha'] as String});
   final todo = [for (final r in rows) if (!have.contains(r['sha'])) r];
@@ -237,7 +254,7 @@ Future<String> copyToLaptop(Ledger l, Laptop laptop, {void Function(int, int)? p
         {'title': o.title, 'due': o.due?.toString().substring(0, 10), 'link': o.link, 'warnings': o.warn.join(', '), 'mark': o.mark, 'bucket': 'keep', 'sha': shaOf[o.id]},
   ];
   final gone = await l.db.query('shots', columns: ['sha'], where: "gone IS NOT NULL AND sha != '' AND bucket != 'dup'");
-  await laptop.list(items, [for (final r in gone) r['sha'] as String]);
+  final note = await laptop.list(items, [for (final r in gone) r['sha'] as String]);
   final links = await laptop.links();
   await l.db.transaction((t) async {
     await t.delete('links');
@@ -245,7 +262,7 @@ Future<String> copyToLaptop(Ledger l, Laptop laptop, {void Function(int, int)? p
       await t.insert('links', {'url': x['url'], 'title': x['title'], 'due': x['due'], 'comment': x['comment'], 'warnings': (x['warnings'] as List? ?? []).join(', ')}, conflictAlgorithm: ConflictAlgorithm.replace);
     }
   });
-  return '$sent copied and checked, ${have.length} on the laptop.${skipped > 0 ? ' $skipped changed since the last scan and were left out.' : ''}${links.isEmpty ? '' : ' ${links.length} saved links added to Closing soon.'}';
+  return '$sent copied and checked, ${have.length} on the laptop.${skipped > 0 ? ' $skipped changed since the last scan and were left out.' : ''}${blank > 0 ? ' $blank have no readable text, so they stay here in case they are private.' : ''}${note.isEmpty ? '' : ' $note'}${links.isEmpty ? '' : ' ${links.length} saved links added to Closing soon.'}';
 }
 
 class LaptopPage extends StatefulWidget {

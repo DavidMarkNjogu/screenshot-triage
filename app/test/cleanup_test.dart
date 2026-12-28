@@ -27,6 +27,24 @@ void main() {
     final open = row('n', 'keep', text: 'Bursary. Apply by 5 January 2027');
     expect(piles([old, fresh, open]), {'Deadline has passed': ['o']});
   });
+  test('an opening date, an old year or a later date never means the deadline has passed', () {
+    for (final t in [
+      'Bursary. Applications open 1 November 2026. Apply now',
+      'Founded 12 March 2019. Apply for the internship',
+      'Early bird closes 5 November 2026. Hackathon 20 February 2027',
+    ]) {
+      expect(piles([row('x', 'keep', text: t)]), isEmpty, reason: t);
+    }
+  });
+  test('look-alikes with a different code, amount or link are not called the same', () {
+    Map<String, List<String>> pair(String a, String b) => piles([row('a', 'keep', text: a), row('b', 'dup', reason: 'near', of: 'a', text: b)]);
+    expect(pair('10:14 80% Design notes', '10:15 79% Design notes'), {'Nearly the same': ['b']});
+    expect(pair('Ticket AB12 gate four', 'Ticket AB13 gate four'), isEmpty);
+    expect(pair('Fee 500 at example.org/a', 'Fee 500 at example.org/b'), isEmpty);
+  });
+  test('only exact copies and your own tosses are picked for you', () {
+    expect([for (final p in cleanupPiles([], {}, now)) if (p.ticked) p.title], ['Exact copies', 'Tossed by you']);
+  });
   test('kept ones need a laptop copy, and that pile asks the laptop again', () {
     expect(piles([row('k', 'keep'), row('x', 'keep')], laptop: {'sha-k'}), {'Kept and copied to the laptop': ['k']});
     expect(cleanupPiles([], {}, now).singleWhere((p) => p.title.startsWith('Kept')).needsLaptop, isTrue);

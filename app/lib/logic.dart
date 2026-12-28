@@ -39,9 +39,18 @@ final _protect = <RegExp>[
   RegExp(r'\b(?=[A-Z0-9]*[0-9])(?=[A-Z0-9]*[A-Z])[A-Z0-9]{10}\b'),
 ];
 
+final _email = RegExp(r'[\w.+-]+@[\w-]+\.\w+');
+
+/// The links, numbers and dates in a text, without clock times and battery levels. Two pictures
+/// that look alike but differ here are not the same: a ticket code or an amount has changed.
+String facts(String text) {
+  final t = text.toLowerCase().replaceAll(RegExp(r'\b\d{1,2}:\d{2}\b|\b\d{1,3}\s?%'), ' ');
+  return ({for (final m in linkRe.allMatches(t)) m[0]!, for (final m in RegExp(r'[a-z0-9]*\d[a-z0-9]*').allMatches(t)) m[0]!}.toList()..sort()).join(' ');
+}
+
 bool isProtected(Map<String, Object?> r) {
   final t = (r['text'] as String?) ?? '';
-  return ((r['reason'] as String?) ?? '').contains('error') || _protect.any((re) => re.hasMatch(t));
+  return ((r['reason'] as String?) ?? '').contains('error') || _email.hasMatch(t) || linkRe.hasMatch(t) || _protect.any((re) => re.hasMatch(t));
 }
 
 // ---------- Private text: read, recognised, then forgotten ----------
@@ -128,11 +137,11 @@ final linkRe = _re(r'(?<![@\w.])(?:https?://)?(?:[a-z0-9\-]+\.)+(?:com|org|net|i
 
 DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 
-/// Best deadline in the text. A date with no year, or "closes Friday", counts only next to a deadline word,
-/// and is worked out from the day the screenshot was taken, not from today.
-DateTime? findDeadline(String t, DateTime shotAt, {DateTime? now}) {
+typedef _Found = ({DateTime d, bool due, bool extended, bool word});
+
+/// Every date in the text, earliest first, and whether a deadline word stands before it.
+List<_Found> _datesIn(String t, DateTime shotAt) {
   final seen = _dateOnly(shotAt);
-  final today = _dateOnly(now ?? DateTime.now());
   final dates = <({int at, int end, int? y, int m, int day, String? word})>[];
   void put(Match x, int? y, int m, int day) => dates.add((at: x.start, end: x.end, y: y, m: m, day: day, word: null));
   // Kenya writes the day first. Swap only when that cannot be a date.
@@ -163,7 +172,7 @@ DateTime? findDeadline(String t, DateTime shotAt, {DateTime? now}) {
   }
   dates.sort((a, b) => a.at.compareTo(b.at));
 
-  final found = <({DateTime d, bool due, bool extended, bool word})>[];
+  final found = <_Found>[];
   var last = 0; // a deadline word belongs to the first date after it, not to the ones after that
   for (final x in dates) {
     final lead = t.substring(min(max(last, x.at - 40), x.at), x.at);
@@ -183,8 +192,23 @@ DateTime? findDeadline(String t, DateTime shotAt, {DateTime? now}) {
     if (x.y == null && d.isBefore(DateTime(seen.year, seen.month, seen.day - 30))) d = DateTime(d.year + 1, x.m, x.day);
     found.add((d: d, due: due, extended: extended, word: false));
   }
+  return found..sort((a, b) => a.d.compareTo(b.d));
+}
+
+/// The deadline, only when it has surely passed: a deadline word stands before it, and no later date is mentioned.
+/// Used for offering pictures to the bin, so when in doubt the answer is null.
+DateTime? passedDeadline(String t, DateTime shotAt, DateTime now) {
+  final found = _datesIn(t, shotAt);
+  if (found.isEmpty || !found.any((f) => f.due) || !found.last.d.isBefore(_dateOnly(now))) return null;
+  return found.last.d;
+}
+
+/// Best deadline in the text. A date with no year, or "closes Friday", counts only next to a deadline word,
+/// and is worked out from the day the screenshot was taken, not from today.
+DateTime? findDeadline(String t, DateTime shotAt, {DateTime? now}) {
+  final today = _dateOnly(now ?? DateTime.now());
+  final found = _datesIn(t, shotAt);
   if (found.isEmpty) return null;
-  found.sort((a, b) => a.d.compareTo(b.d));
   final extended = found.where((f) => f.extended).toList();
   if (extended.isNotEmpty) return extended.last.d;
   final written = found.where((f) => f.due && !f.word).toList(); // a written date beats a weekday

@@ -27,7 +27,7 @@ class Laptop {
 
   /// Connects for the first time with the code shown on the laptop.
   static Future<Laptop> pair(String address, String code) async {
-    code = code.trim().toLowerCase();
+    code = code.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
     var seen = '';
     // Read the certificate first and send nothing. The next connection accepts only that one.
     final look = _client((c) {
@@ -88,7 +88,9 @@ class Laptop {
   Future<bool> send(Uint8List bytes, {required String sha, required String bucket, required int created}) async =>
       (await _send('POST', '/shot?sha=$sha&bucket=$bucket&created=$created', bytes))['copied'] == true;
 
-  Future<void> list(List<Map<String, Object?>> items, List<String> binned) => _send('POST', '/list', utf8.encode(jsonEncode({'items': items, 'binned': binned})));
+  /// Returns something to tell the owner, or an empty text.
+  Future<String> list(List<Map<String, Object?>> items, List<String> binned) async =>
+      '${(await _send('POST', '/list', utf8.encode(jsonEncode({'items': items, 'binned': binned}))))['note'] ?? ''}';
 
   Future<List<Map<String, dynamic>>> links() async => ((await _send('GET', '/links'))['links'] as List).cast<Map<String, dynamic>>();
 }

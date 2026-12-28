@@ -20,7 +20,7 @@ void main() {
       if ('$said'.contains('Ctrl+C')) break;
     }
     address = '127.0.0.1:${RegExp(r':(\d+)').firstMatch('$said'.split('Address:')[1])![1]}';
-    code = RegExp(r'Code:\s+(\w+)').firstMatch('$said')![1]!;
+    code = RegExp(r'Code:\s+([\w-]+)').firstMatch('$said')![1]!;
   });
   tearDown(() async {
     p.kill();
