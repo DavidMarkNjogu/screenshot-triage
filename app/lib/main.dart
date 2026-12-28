@@ -555,7 +555,7 @@ class _HomeState extends State<Home> {
 
   Future<void> _tossRest() async {
     final rows = await ledger.q("bucket='maybe'");
-    final ids = [for (final r in rows) if (!protected(r)) r['id'] as String];
+    final ids = [for (final r in rows) if (!isProtected(r)) r['id'] as String];
     final safe = rows.length - ids.length;
     if (ids.isEmpty) return _snack('Nothing to toss. $safe maybes are protected.');
     if (!mounted) return;

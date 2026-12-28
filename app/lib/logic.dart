@@ -39,7 +39,7 @@ final _protect = <RegExp>[
   RegExp(r'\b(?=[A-Z0-9]*[0-9])(?=[A-Z0-9]*[A-Z])[A-Z0-9]{10}\b'),
 ];
 
-bool protected(Map<String, Object?> r) {
+bool isProtected(Map<String, Object?> r) {
   final t = (r['text'] as String?) ?? '';
   return ((r['reason'] as String?) ?? '').contains('error') || _protect.any((re) => re.hasMatch(t));
 }

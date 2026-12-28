@@ -35,9 +35,9 @@ void main() {
   });
   test('bulk toss protects links, dates, amounts and failed reads', () {
     for (final t in ['see https://example.org', 'on 5/1/2027', 'Ksh 500', 'your ticket']) {
-      expect(protected({'text': t}), isTrue, reason: t);
+      expect(isProtected({'text': t}), isTrue, reason: t);
     }
-    expect(protected({'text': '', 'reason': 'ocr error: x'}), isTrue);
-    expect(protected({'text': 'just a joke'}), isFalse);
+    expect(isProtected({'text': '', 'reason': 'ocr error: x'}), isTrue);
+    expect(isProtected({'text': 'just a joke'}), isFalse);
   });
 }
