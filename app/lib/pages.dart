@@ -95,6 +95,7 @@ class _PileViewState extends State<PileView> {
     setState(() => busy = true);
     try {
       var ids = picked.toList();
+      final asked = ids.length;
       final l = widget.ledger;
       final byId = {for (final r in rows) r['id'] as String: r};
       if (widget.pile.needsLaptop) {
@@ -122,7 +123,7 @@ class _PileViewState extends State<PileView> {
         picked = {};
       });
       if (done.isEmpty) return _say(context, 'Nothing was moved.');
-      final skipped = picked.length - assets.length;
+      final skipped = asked - done.length;
       _say(
         context,
         '${done.length} moved to the bin.${skipped > 0 ? ' $skipped left alone.' : ''}',
@@ -225,9 +226,14 @@ Future<String> copyToLaptop(Ledger l, Laptop laptop, {void Function(int, int)? p
   }
   await l.setCopied(have);
   final shaOf = {for (final r in rows) r['id'] as String: r['sha'] as String};
+  // A picture you kept by hand can still be private, and its title comes from its text.
+  final private = {
+    for (final r in await l.q("text != ''"))
+      if (!public.contains(r['id']) && privateReason(r['text'] as String) != null) r['id'] as String,
+  };
   final items = [
     for (final o in await loadOpps(l))
-      if (o.mark != 'dismissed' && !o.id.startsWith('link:') && (public.contains(o.id) || privateReason(o.title) == null))
+      if (o.mark != 'dismissed' && !o.id.startsWith('link:') && !private.contains(o.id))
         {'title': o.title, 'due': o.due?.toString().substring(0, 10), 'link': o.link, 'warnings': o.warn.join(', '), 'mark': o.mark, 'bucket': 'keep', 'sha': shaOf[o.id]},
   ];
   final gone = await l.db.query('shots', columns: ['sha'], where: "gone IS NOT NULL AND sha != '' AND bucket != 'dup'");
