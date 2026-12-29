@@ -427,6 +427,7 @@ class _HomeState extends State<Home> {
       WakelockPlus.disable();
       FlutterForegroundTask.stopService();
       sw.stop();
+      scanning = false; // before the refresh, so Closing soon reloads
       await _refresh();
       if (mounted) setState(() => scanning = false);
     }
