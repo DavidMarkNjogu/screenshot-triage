@@ -202,7 +202,7 @@ class _PileViewState extends State<PileView> {
             child: SizedBox(
               width: double.infinity,
               child: FilledButton(
-                style: FilledButton.styleFrom(backgroundColor: kRed, foregroundColor: Colors.white, padding: const EdgeInsets.all(14)),
+                style: FilledButton.styleFrom(backgroundColor: kRed, foregroundColor: kBg, padding: const EdgeInsets.all(14)),
                 onPressed: busy || chosen.isEmpty ? null : _bin,
                 child: Text(busy ? 'Checking...' : 'Move ${chosen.length} to the bin (${sizeOf(chosen)})'),
               ),

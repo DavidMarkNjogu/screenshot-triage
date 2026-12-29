@@ -71,13 +71,14 @@ time.sleep(1)
 put('shell', 'cp', '/sdcard/Pictures/Screenshots/Screenshot_1.png', '/sdcard/Pictures/Screenshots/Screenshot_2.png')
 picture('Screenshot_3.png', 'Your verification code is\n482913', '#ffffff')
 picture('Screenshot_4.png', 'when the lecturer says\nthis will not be on the exam', '#ffe9b0')
+picture('Screenshot_5.png', 'Our new menu is online\nsee www.example.com today', '#d9e4ff')
 def listed(): return sh('shell', 'content query --uri content://media/external/images/media --projection _display_name').decode()
 for _ in range(20):
-    for k in range(1, 5):
+    for k in range(1, 6):
         path = f'/storage/emulated/0/Pictures/Screenshots/Screenshot_{k}.png'
         sh('shell', f'am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{path}')
     said = sh('shell', 'content call --uri content://media --method scan_volume --arg external_primary').decode()
-    if listed().count('Screenshot_') == 4: break
+    if listed().count('Screenshot_') == 5: break
     time.sleep(3)
 else:
     sys.exit(f"FAILED: Android lists {listed()!r}. Files: {sh('shell', 'ls -l /sdcard/Pictures/Screenshots')!r}. Scan said: {said!r}")
@@ -86,7 +87,7 @@ print(sh('install', '-r', '-g', sys.argv[1]).decode())
 sh('shell', 'monkey', '-p', PKG, '-c', 'android.intent.category.LAUNCHER', '1')
 see('Tracked in ledger', wait=90)
 snap('home')
-tap('1. Scan new', scroll=True)
+tap('Scan new screenshots', scroll=True)
 sh('shell', 'input', 'swipe', '500', '600', '500', '1900', '200')
 started = time.time()
 while True:

@@ -1,4 +1,5 @@
-# Tests every branch and pull request. It never publishes: only build-apk.yml on main does that.
+# Tests every branch and pull request. On a branch push it also publishes a preview: pictures on the
+# `previews` branch and a separate side-by-side app. Only build-apk.yml on main updates the real app.
 name: Check
 on:
   push:
@@ -47,10 +48,36 @@ jobs:
           cd tmp_app && flutter build apk --release
       - uses: actions/upload-artifact@v4
         with: { name: app, path: tmp_app/build/app/outputs/flutter-apk/app-release.apk, retention-days: 3 }
+      - name: Build the preview app (installs beside the real one)
+        if: github.event_name == 'push'
+        env:
+          KS_PASS: ${{ secrets.KS_PASS }}
+        run: |
+          flutter create --platforms android --project-name screenshot_triage tmp_prev
+          cp app/pubspec.yaml tmp_prev/pubspec.yaml
+          cp app/lib/*.dart tmp_prev/lib/
+          python3 tools/patch_android.py tmp_prev
+          sed -i 's/applicationId = "com.example.screenshot_triage"/applicationId = "com.example.screenshot_triage.preview"/' tmp_prev/android/app/build.gradle.kts
+          sed -i 's/android:label="screenshot_triage"/android:label="Triage Preview"/' tmp_prev/android/app/src/main/AndroidManifest.xml
+          grep -q 'screenshot_triage.preview' tmp_prev/android/app/build.gradle.kts
+          if [ -n "$KS_PASS" ]; then openssl enc -d -aes-256-cbc -pbkdf2 -in tools/upload.jks.enc -out tmp_prev/android/app/upload.jks -pass env:KS_PASS; fi
+          cd tmp_prev && flutter build apk --release --dart-define=BUILD=$((9000 + GITHUB_RUN_NUMBER))
+          cp build/app/outputs/flutter-apk/app-release.apk ../triage-preview.apk
+      - name: Publish the preview app
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: preview
+          name: Preview (not an update)
+          prerelease: true
+          make_latest: false
+          files: triage-preview.apk
   phone:
     # Uses the app on an emulated Android phone and keeps the pictures.
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     timeout-minutes: 25
     steps:
       # The newest script, so a failed phone job can be run again without building the app again.
@@ -76,3 +103,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: phone-pictures, path: phone, retention-days: 7 }
+      - name: Show the pictures on the previews branch
+        if: always() && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir site && cp phone/*.png site/ && cd site
+          { echo "# Preview of ${GITHUB_REF_NAME} (${GITHUB_SHA::7})"; echo;
+            for f in *.png; do echo "<img src=\"$f\" width=\"260\" alt=\"$f\">"; done; } > README.md
+          git init -q && git add . && git -c user.name=preview -c user.email=preview@users.noreply.github.com commit -qm preview
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}" HEAD:refs/heads/previews

@@ -35,9 +35,11 @@ class _KeepAlive extends TaskHandler {
   Future<void> onDestroy(DateTime timestamp) async {}
 }
 
-const kGreen = Color(0xFF1F5C4A);
-const kRed = Color(0xFFA3341F);
-ButtonStyle _solid(Color c) => FilledButton.styleFrom(backgroundColor: c, foregroundColor: Colors.white);
+const kBg = Color(0xFF0E1012);
+const kCard = Color(0xFF1A1E22);
+const kGreen = Color(0xFFB8F35A);
+const kRed = Color(0xFFFF6B5E);
+ButtonStyle _solid(Color c) => FilledButton.styleFrom(backgroundColor: c, foregroundColor: kBg);
 
 final _thumbs = <String, Future<Uint8List?>>{};
 Future<Uint8List?> thumb(String id, [int w = 700, int h = 1200]) {
@@ -61,8 +63,10 @@ class App extends StatelessWidget {
   Widget build(BuildContext context) {
     final base = ThemeData(
       useMaterial3: true,
-      colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF1F5C4A)),
-      scaffoldBackgroundColor: const Color(0xFFF6F2EA),
+      brightness: Brightness.dark,
+      colorScheme: ColorScheme.fromSeed(seedColor: kGreen, brightness: Brightness.dark).copyWith(primary: kGreen, onPrimary: kBg, surface: kBg),
+      scaffoldBackgroundColor: kBg,
+      cardTheme: const CardThemeData(color: kCard),
     );
     return MaterialApp(
       title: 'Screenshot Triage',
@@ -328,6 +332,8 @@ class _HomeState extends State<Home> {
   int? latestBuild;
   String? updateUrl;
   String? msg;
+  int today = 0, streak = 0, xp = 0;
+  List<Opp> soon = [];
 
   @override
   void initState() {
@@ -371,6 +377,20 @@ class _HomeState extends State<Home> {
     }
     sent = await ledger.n("status='sent'");
     done = await ledger.n("status='done'");
+    final days = {for (final m in await ledger.db.query('meta', where: "k LIKE 'cleared:%'")) (m['k'] as String).substring(8): int.tryParse('${m['v']}') ?? 0};
+    String key(DateTime d) => d.toIso8601String().substring(0, 10);
+    final now = DateTime.now();
+    today = days[key(now)] ?? 0;
+    xp = days.values.fold(0, (a, b) => a + b) * 10;
+    streak = 0;
+    for (var d = today > 0 ? now : DateTime(now.year, now.month, now.day - 1); (days[key(d)] ?? 0) > 0; d = DateTime(d.year, d.month, d.day - 1)) {
+      streak++;
+    }
+    if (!scanning) {
+      final t = DateUtils.dateOnly(now);
+      soon = (await loadOpps(ledger)).where((o) => o.mark.isEmpty && o.due != null && !o.due!.isBefore(t)).toList()
+        ..sort((a, b) => a.due!.compareTo(b.due!));
+    }
     if (mounted) setState(() {});
   }
 
@@ -692,116 +712,195 @@ class _HomeState extends State<Home> {
     _snack(n == 0 ? 'No valid lines found. Copy Claude\'s reply first.' : '$n items added to your report.');
   }
 
+  Future<void> _go(Widget page) async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+    await _refresh();
+  }
+
+  Widget _tile(IconData icon, String name, VoidCallback? onTap) => Expanded(
+        child: Card(
+          margin: const EdgeInsets.symmetric(horizontal: 4),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Column(children: [Icon(icon, color: kGreen), const SizedBox(height: 8), Text(name)]),
+            ),
+          ),
+        ),
+      );
+
+  Widget _ring() {
+    const goal = _ReviewState.goal;
+    return Center(
+      child: Container(
+        width: 210,
+        height: 210,
+        decoration: BoxDecoration(shape: BoxShape.circle, boxShadow: [BoxShadow(color: kGreen.withAlpha(today > 0 ? 50 : 20), blurRadius: 60)]),
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0, end: (today / goal).clamp(0.0, 1.0)),
+          duration: const Duration(milliseconds: 900),
+          curve: Curves.easeOutCubic,
+          builder: (_, v, __) => Stack(fit: StackFit.expand, children: [
+            CircularProgressIndicator(value: v, strokeWidth: 14, strokeCap: StrokeCap.round, color: kGreen, backgroundColor: kCard),
+            Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Text('$today', style: GoogleFonts.spaceGrotesk(fontSize: 56, fontWeight: FontWeight.w700)),
+              Text('of $goal today', style: const TextStyle(color: Colors.white54)),
+            ]),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _stat(String big, String small) => Column(children: [
+        Text(big, style: GoogleFonts.spaceGrotesk(fontSize: 22, fontWeight: FontWeight.w700, color: kGreen)),
+        Text(small, style: const TextStyle(fontSize: 12, color: Colors.white54)),
+      ]);
+
+  Widget _stack() {
+    final top = soon.take(3).toList();
+    final t = DateUtils.dateOnly(DateTime.now());
+    if (top.isEmpty) return const Padding(padding: EdgeInsets.all(8), child: Text('No dated opportunities yet.', style: TextStyle(color: Colors.white54)));
+    return SizedBox(
+      height: 92.0 + (top.length - 1) * 14,
+      child: Stack(children: [
+        for (var k = top.length - 1; k >= 0; k--)
+          Positioned(
+            top: k * 14.0,
+            left: k * 12.0,
+            right: k * 12.0,
+            height: 92,
+            child: GestureDetector(
+              onTap: () => _go(Closing(ledger: ledger)),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                decoration: BoxDecoration(
+                  color: kCard,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: top[k].due!.difference(t).inDays <= 3 ? kRed : Colors.white12),
+                  boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 14, offset: Offset(0, 6))],
+                ),
+                child: k > 0
+                    ? null
+                    : Row(children: [
+                        Expanded(child: Text(top[0].title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16))),
+                        const SizedBox(width: 12),
+                        Countdown(top[0].due!.difference(t).inDays),
+                      ]),
+              ),
+            ),
+          ),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final head = GoogleFonts.fraunces(fontSize: 34, fontWeight: FontWeight.w600, color: const Color(0xFF16231E));
     final newCount = scanning ? (device - inLedger).clamp(0, limit) : null;
+    final idle = ready && !scanning;
     return Scaffold(
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: ListView(
-            children: [
-              Text('Screenshot\nTriage', style: head),
-              const SizedBox(height: 8),
-              const Text('Scans only your Screenshots folder. Images go nowhere except your own laptop, if you connect it. Text leaves only when you copy a batch, and your report when it syncs.'),
-              Text('Build $kBuild', style: const TextStyle(fontSize: 12, color: Colors.black45)),
-              if (updateUrl != null)
-                Card(
-                  margin: const EdgeInsets.only(top: 12),
-                  child: ListTile(
-                    title: Text('Update available (build $latestBuild)'),
-                    subtitle: const Text('Your data stays. Download, then open the file to install.'),
-                    trailing: FilledButton(onPressed: _update, child: const Text('Update')),
-                  ),
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            Text('Screenshot Triage', style: GoogleFonts.spaceGrotesk(fontSize: 28, fontWeight: FontWeight.w700)),
+            Text('Tracked in ledger: $inLedger  |  Build $kBuild', style: const TextStyle(fontSize: 12, color: Colors.white54)),
+            if (newCount != null) ...[
+              const SizedBox(height: 12),
+              Text('New this scan: $processed / $newCount${sw.elapsedMilliseconds > 5000 ? '  (${(processed * 60000 / sw.elapsedMilliseconds).round()} per min)' : ''}'),
+              const SizedBox(height: 6),
+              const LinearProgressIndicator(),
+            ],
+            if (updateUrl != null)
+              Card(
+                margin: const EdgeInsets.only(top: 12),
+                child: ListTile(
+                  title: Text('Update available (build $latestBuild)'),
+                  subtitle: const Text('Your data stays. Download, then open the file to install.'),
+                  trailing: FilledButton(onPressed: _update, child: const Text('Update')),
                 ),
-              const SizedBox(height: 24),
-              if (ready) ...[
-                _row('Tracked in ledger', '$inLedger'),
-                if (newCount != null) _row('New this scan', '$processed / $newCount'),
-                if (scanning && sw.elapsedMilliseconds > 5000) _row('Speed', '${(processed * 60000 / sw.elapsedMilliseconds).round()} per min'),
-                const Divider(height: 28),
-                _row('Keep', '${c['keep'] ?? 0}', big: true),
-                _row('Maybe (your eye)', '${c['maybe'] ?? 0}'),
+              ),
+            if (msg != null) Text(msg!),
+            const SizedBox(height: 24),
+            _ring(),
+            const SizedBox(height: 16),
+            Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+              _stat('$streak', 'day streak'),
+              _stat('${xp ~/ 500 + 1}', 'level'),
+              _stat('$xp', 'XP'),
+              _stat('${c['keep'] ?? 0}', 'kept'),
+            ]),
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              icon: const Icon(Icons.style_outlined),
+              style: FilledButton.styleFrom(padding: const EdgeInsets.all(18), textStyle: GoogleFonts.spaceGrotesk(fontSize: 18, fontWeight: FontWeight.w700)),
+              onPressed: !ready ? null : () async {
+                await Navigator.push(context, MaterialPageRoute(builder: (_) => Review(ledger: ledger)));
+                final n = await ledger.resort();
+                await _refresh();
+                if (n > 0) _snack('Your taps sorted $n more.');
+              },
+              label: Text('Review maybes (${c['maybe'] ?? 0})'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.document_scanner_outlined),
+              style: OutlinedButton.styleFrom(padding: const EdgeInsets.all(16)),
+              onPressed: (scanning || !ready) ? null : _scan,
+              label: const Text('Scan new screenshots'),
+            ),
+            const SizedBox(height: 6),
+            Wrap(spacing: 8, alignment: WrapAlignment.center, children: [
+              for (final v in [100, 300, 1000, 1 << 30])
+                ChoiceChip(label: Text(v > 100000 ? 'All' : 'Newest $v'), selected: limit == v, onSelected: scanning ? null : (_) => setState(() => limit = v)),
+              ActionChip(
+                label: Text(since == null ? 'Any date' : 'Since ${since!.toIso8601String().substring(0, 10)}'),
+                onPressed: scanning
+                    ? null
+                    : () async {
+                        final d = await showDatePicker(context: context, initialDate: DateTime.now(), firstDate: DateTime(2018), lastDate: DateTime.now());
+                        setState(() => since = d);
+                      },
+              ),
+            ]),
+            const SizedBox(height: 20),
+            InkWell(
+              onTap: !ready ? null : () => _go(Closing(ledger: ledger)),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(children: [
+                  Text('Closing soon', style: GoogleFonts.spaceGrotesk(fontSize: 20, fontWeight: FontWeight.w700)),
+                  const Icon(Icons.chevron_right),
+                ]),
+              ),
+            ),
+            _stack(),
+            const SizedBox(height: 20),
+            Row(children: [
+              _tile(Icons.search, 'Search all', !ready ? null : () => _go(Browse(ledger: ledger))),
+              _tile(Icons.cleaning_services_outlined, 'Clean up', !idle ? null : () => _go(Cleanup(ledger: ledger))),
+              _tile(Icons.laptop_outlined, 'Laptop', !idle ? null : () => _go(LaptopPage(ledger: ledger))),
+            ]),
+            const SizedBox(height: 12),
+            ExpansionTile(
+              title: const Text('More'),
+              expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text('Scans only your Screenshots folder. Images go nowhere except your own laptop, if you connect it. Text leaves only when you copy a batch, and your report when it syncs.'),
+                _row('Keep', '${c['keep'] ?? 0}'),
+                _row('Maybe', '${c['maybe'] ?? 0}'),
                 _row('Toss', '${c['toss'] ?? 0}'),
                 _row('Duplicates', '${c['dup'] ?? 0}'),
                 _row('Private, text not kept', '${c['private'] ?? 0}'),
-                _row('Sent, waiting for Claude', '${sent}'),
-                _row('In report', '${done}'),
-                if (why.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Why toss/maybe: ${why.join('  |  ')}', style: const TextStyle(fontSize: 13))),
-                Padding(padding: const EdgeInsets.only(top: 4), child: Text('OCR sample: $sample', style: const TextStyle(fontSize: 13))),
-                if (scanning) const Padding(padding: EdgeInsets.only(top: 16), child: LinearProgressIndicator()),
-              ],
-              if (msg != null) Text(msg!),
-              const SizedBox(height: 20),
-              Wrap(spacing: 8, children: [
-                for (final v in [100, 300, 1000, 1 << 30])
-                  ChoiceChip(
-                    label: Text(v > 100000 ? 'All' : 'Newest $v'),
-                    selected: limit == v,
-                    onSelected: scanning ? null : (_) => setState(() => limit = v),
-                  ),
-                ActionChip(
-                  label: Text(since == null ? 'Any date' : 'Since ${since!.toIso8601String().substring(0, 10)}'),
-                  onPressed: scanning
-                      ? null
-                      : () async {
-                          final d = await showDatePicker(context: context, initialDate: DateTime.now(), firstDate: DateTime(2018), lastDate: DateTime.now());
-                          setState(() => since = d);
-                        },
-                ),
-              ]),
-              const SizedBox(height: 10),
-              FilledButton(
-                onPressed: (scanning || !ready) ? null : _scan,
-                child: const Padding(padding: EdgeInsets.all(12), child: Text('1. Scan new screenshots')),
-              ),
-              const SizedBox(height: 10),
-              FilledButton(
-                style: _solid(const Color(0xFF8A5A00)),
-                onPressed: !ready ? null : () => Navigator.push(context, MaterialPageRoute(builder: (_) => Closing(ledger: ledger))),
-                child: const Padding(padding: EdgeInsets.all(12), child: Text('Closing soon')),
-              ),
-              const SizedBox(height: 10),
-              OutlinedButton(
-                onPressed: !ready ? null : () async {
-                  await Navigator.push(context, MaterialPageRoute(builder: (_) => Review(ledger: ledger)));
-                  final n = await ledger.resort();
-                  await _refresh();
-                  if (n > 0) _snack('Your taps sorted $n more.');
-                },
-                child: Padding(padding: const EdgeInsets.all(12), child: Text('2. Review maybes (${c['maybe'] ?? 0})')),
-              ),
-              const SizedBox(height: 10),
-              Row(children: [
-                Expanded(child: FilledButton(style: _solid(kRed), onPressed: (!ready || scanning) ? null : _tossRest, child: const Text('Toss the rest'))),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: !ready ? null : () async {
-                      await Navigator.push(context, MaterialPageRoute(builder: (_) => Browse(ledger: ledger)));
-                      _refresh();
-                    },
-                    child: const Text('Search all'),
-                  ),
-                ),
-              ]),
-              const SizedBox(height: 10),
-              Row(children: [
-                for (final (name, page) in [('Clean up', () => Cleanup(ledger: ledger)), ('Laptop', () => LaptopPage(ledger: ledger))]) ...[
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: (!ready || scanning) ? null : () async {
-                        await Navigator.push(context, MaterialPageRoute(builder: (_) => page()));
-                        _refresh();
-                      },
-                      child: Padding(padding: const EdgeInsets.all(12), child: Text(name)),
-                    ),
-                  ),
-                  if (name == 'Clean up') const SizedBox(width: 10),
-                ],
-              ]),
-              const SizedBox(height: 10),
+                _row('Sent, waiting for Claude', '$sent'),
+                _row('In report', '$done'),
+                if (why.isNotEmpty) Text('Why toss/maybe: ${why.join('  |  ')}', style: const TextStyle(fontSize: 12)),
+                Text('OCR sample: $sample', style: const TextStyle(fontSize: 12)),
+                const SizedBox(height: 10),
+                FilledButton(style: _solid(kRed), onPressed: !idle ? null : _tossRest, child: const Text('Toss the rest')),
+                const SizedBox(height: 10),
               OutlinedButton(
                 onPressed: !ready ? null : _export,
                 child: const Padding(padding: EdgeInsets.all(12), child: Text('3. Copy next batch for Claude')),
@@ -849,8 +948,9 @@ class _HomeState extends State<Home> {
                   ),
                 ),
               ]),
-            ],
-          ),
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -862,7 +962,7 @@ class _HomeState extends State<Home> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(k, style: const TextStyle(fontSize: 16)),
-            Text(v, style: GoogleFonts.fraunces(fontSize: big ? 30 : 20, fontWeight: FontWeight.w600)),
+            Text(v, style: GoogleFonts.spaceGrotesk(fontSize: big ? 30 : 20, fontWeight: FontWeight.w600)),
           ],
         ),
       );
@@ -918,6 +1018,15 @@ class _ReviewState extends State<Review> {
     if (today == goal) {
       HapticFeedback.heavyImpact();
       burst(context, count: 120);
+      showDialog<void>(
+        context: context,
+        builder: (d) => AlertDialog(
+          backgroundColor: kCard,
+          title: Text('Goal done', textAlign: TextAlign.center, style: GoogleFonts.spaceGrotesk(fontSize: 34, color: kGreen, fontWeight: FontWeight.w700)),
+          content: Text('$goal cleared today. +${goal * 10} XP', textAlign: TextAlign.center),
+          actions: [FilledButton(onPressed: () => Navigator.pop(d), child: const Text('Keep going'))],
+        ),
+      );
     } else if (combo % 10 == 0) {
       burst(context, count: 40, at: const Alignment(0, -0.6));
     }
@@ -925,19 +1034,32 @@ class _ReviewState extends State<Review> {
 
   Widget _under(int k, int depth) => ValueListenableBuilder<double>(
         valueListenable: pull,
-        child: Material(elevation: 3, color: const Color(0xFFF6F2EA), child: shot(items[k]['id'] as String)),
+        child: Material(elevation: 3, color: kBg, child: shot(items[k]['id'] as String)),
         builder: (_, p, child) {
           final d = depth - p.clamp(0.0, 1.0);
           return Transform.translate(offset: Offset(0, -14 * d), child: Transform.scale(scale: 1 - 0.07 * d, child: child));
         },
       );
 
+  Widget _round(String name, IconData icon, Color color, VoidCallback onTap) => Column(mainAxisSize: MainAxisSize.min, children: [
+        Container(
+          decoration: BoxDecoration(shape: BoxShape.circle, boxShadow: [BoxShadow(color: color.withAlpha(90), blurRadius: 28)]),
+          child: IconButton.filled(
+            onPressed: onTap,
+            icon: Icon(icon, size: 34),
+            style: IconButton.styleFrom(backgroundColor: color, foregroundColor: kBg, fixedSize: const Size(76, 76)),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(name),
+      ]);
+
   Widget _scoreBar() => Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
         child: Column(children: [
           Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
             Text(today >= goal ? 'Daily goal done: $today' : 'Today $today of $goal'),
-            if (combo >= 3) Text('Combo $combo', style: GoogleFonts.fraunces(fontSize: 20, fontWeight: FontWeight.w700, color: const Color(0xFFB07A10))),
+            if (combo >= 3) Text('Combo $combo', style: GoogleFonts.spaceGrotesk(fontSize: 20, fontWeight: FontWeight.w700, color: kGreen)),
             Text('Kept $kept'),
           ]),
           const SizedBox(height: 6),
@@ -976,7 +1098,7 @@ class _ReviewState extends State<Review> {
   Widget build(BuildContext context) {
     if (!loaded) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     if (i >= items.length) {
-      return Scaffold(appBar: AppBar(title: const Text('Maybes'), actions: _actions), body: Center(child: Text('Pile cleared. $today done today, $kept kept this round.', textAlign: TextAlign.center, style: GoogleFonts.fraunces(fontSize: 24))));
+      return Scaffold(appBar: AppBar(title: const Text('Maybes'), actions: _actions), body: Center(child: Text('Pile cleared. $today done today, $kept kept this round.', textAlign: TextAlign.center, style: GoogleFonts.spaceGrotesk(fontSize: 24))));
     }
     final r = items[i];
     return Scaffold(
@@ -998,14 +1120,11 @@ class _ReviewState extends State<Review> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Expanded(child: FilledButton(style: _solid(kRed), onPressed: () => card.currentState?.fling('toss'), child: const Padding(padding: EdgeInsets.all(14), child: Text('Toss')))),
-                const SizedBox(width: 12),
-                Expanded(child: FilledButton(style: _solid(kGreen), onPressed: () => card.currentState?.fling('keep'), child: const Padding(padding: EdgeInsets.all(14), child: Text('Keep')))),
-              ],
-            ),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+            child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+              _round('Toss', Icons.close, kRed, () => card.currentState?.fling('toss')),
+              _round('Keep', Icons.favorite, kGreen, () => card.currentState?.fling('keep')),
+            ]),
           ),
         ],
       ),
@@ -1068,7 +1187,7 @@ class SwipeCardState extends State<SwipeCard> with SingleTickerProviderStateMixi
       },
       child: AnimatedBuilder(
         animation: x,
-        child: Container(color: const Color(0xFFF6F2EA), child: widget.child),
+        child: Container(color: kBg, child: widget.child),
         builder: (_, child) {
           final f = (x.value / w).clamp(-1.0, 1.0);
           return Transform(
@@ -1078,7 +1197,9 @@ class SwipeCardState extends State<SwipeCard> with SingleTickerProviderStateMixi
               ..setTranslationRaw(x.value, 0, 0)
               ..rotateZ(f * 0.22)
               ..rotateY(-f * 0.6),
-            child: Stack(fit: StackFit.expand, children: [
+            child: DecoratedBox(
+              decoration: BoxDecoration(boxShadow: [BoxShadow(color: (f >= 0 ? kGreen : kRed).withAlpha((f.abs() * 400).clamp(0, 190).round()), blurRadius: 48, spreadRadius: 6)]),
+              child: Stack(fit: StackFit.expand, children: [
               child!,
               if (f != 0)
                 Align(
@@ -1088,11 +1209,11 @@ class SwipeCardState extends State<SwipeCard> with SingleTickerProviderStateMixi
                     child: Container(
                       color: f > 0 ? kGreen : kRed,
                       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 10),
-                      child: Text(f > 0 ? 'Keep' : 'Toss', style: const TextStyle(color: Colors.white, fontSize: 24)),
+                      child: Text(f > 0 ? 'Keep' : 'Toss', style: const TextStyle(color: kBg, fontSize: 24, fontWeight: FontWeight.w700)),
                     ),
                   ),
                 ),
-            ]),
+            ])),
           );
         },
       ),
@@ -1435,7 +1556,7 @@ class Report extends StatelessWidget {
           final live = all.where((r) => r['deadline'] == null || (r['deadline'] as String).compareTo(today) >= 0).toList();
           final old = all.where((r) => !live.contains(r)).toList();
           Widget tile(Map<String, Object?> r, {bool dim = false}) => ListTile(
-                title: Text('${r['title']}', style: TextStyle(color: dim ? Colors.black45 : null)),
+                title: Text('${r['title']}', style: TextStyle(color: dim ? Colors.white54 : null)),
                 subtitle: Text('${r['deadline'] ?? 'no deadline'}  |  ${r['action']}${r['link'] != null ? '\n${r['link']}' : ''}'),
                 isThreeLine: r['link'] != null,
                 onTap: r['link'] == null

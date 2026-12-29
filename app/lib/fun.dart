@@ -4,7 +4,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-const _colors = [Color(0xFF1F5C4A), Color(0xFFD99A1E), Color(0xFFA3341F), Color(0xFF3B6EA8)];
+const _colors = [Color(0xFFB8F35A), Color(0xFFFFC14D), Color(0xFFFF6B5E), Color(0xFF6EC6FF)];
 
 /// Confetti from a point (as a fraction of the screen). Removes itself.
 void burst(BuildContext context, {int count = 40, Alignment at = Alignment.center}) {
@@ -90,7 +90,7 @@ class Countdown extends StatelessWidget {
       height: 46,
       child: Stack(fit: StackFit.expand, children: [
         CircularProgressIndicator(value: (1 - days / 45).clamp(0.05, 1.0), color: c, backgroundColor: c.withAlpha(40), strokeWidth: 4),
-        Center(child: Text(days > 99 ? '99+' : '$days', style: GoogleFonts.fraunces(fontSize: 15, fontWeight: FontWeight.w600, color: c))),
+        Center(child: Text(days > 99 ? '99+' : '$days', style: GoogleFonts.spaceGrotesk(fontSize: 15, fontWeight: FontWeight.w600, color: c))),
       ]),
     );
   }
