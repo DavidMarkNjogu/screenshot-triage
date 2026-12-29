@@ -19,6 +19,7 @@ import 'cleanup.dart';
 import 'laptop.dart';
 import 'logic.dart';
 import 'pages.dart';
+import 'fun.dart';
 
 const kBuild = int.fromEnvironment('BUILD');
 
@@ -887,17 +888,73 @@ class _ReviewState extends State<Review> {
           items = r;
           loaded = true;
         }));
+    widget.ledger.db.query('meta', where: 'k=?', whereArgs: [_dayKey]).then((r) {
+      if (mounted && r.isNotEmpty) setState(() => today += int.tryParse('${r.first['v']}') ?? 0);
+    });
   }
 
+  static const goal = 50;
+  final String _dayKey = 'cleared:${DateTime.now().toIso8601String().substring(0, 10)}';
+  final pull = ValueNotifier<double>(0);
+  int today = 0, combo = 0, kept = 0;
+  DateTime last = DateTime(2000);
   var card = GlobalKey<SwipeCardState>();
+
+  @override
+  void dispose() {
+    pull.dispose();
+    super.dispose();
+  }
+
+  Future<void> _count() => widget.ledger.db.insert('meta', {'k': _dayKey, 'v': '$today'}, conflictAlgorithm: ConflictAlgorithm.replace);
+
+  void _reward(String b) {
+    final now = DateTime.now();
+    combo = now.difference(last).inSeconds < 4 ? combo + 1 : 1;
+    last = now;
+    today++;
+    if (b == 'keep') kept++;
+    b == 'keep' ? HapticFeedback.mediumImpact() : HapticFeedback.lightImpact();
+    if (today == goal) {
+      HapticFeedback.heavyImpact();
+      burst(context, count: 120);
+    } else if (combo % 10 == 0) {
+      burst(context, count: 40, at: const Alignment(0, -0.6));
+    }
+  }
+
+  Widget _under(int k, int depth) => ValueListenableBuilder<double>(
+        valueListenable: pull,
+        child: Material(elevation: 3, color: const Color(0xFFF6F2EA), child: shot(items[k]['id'] as String)),
+        builder: (_, p, child) {
+          final d = depth - p.clamp(0.0, 1.0);
+          return Transform.translate(offset: Offset(0, -14 * d), child: Transform.scale(scale: 1 - 0.07 * d, child: child));
+        },
+      );
+
+  Widget _scoreBar() => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+        child: Column(children: [
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            Text(today >= goal ? 'Daily goal done: $today' : 'Today $today of $goal'),
+            if (combo >= 3) Text('Combo $combo', style: GoogleFonts.fraunces(fontSize: 20, fontWeight: FontWeight.w700, color: const Color(0xFFB07A10))),
+            Text('Kept $kept'),
+          ]),
+          const SizedBox(height: 6),
+          LinearProgressIndicator(value: (today / goal).clamp(0.0, 1.0), minHeight: 8, borderRadius: BorderRadius.circular(4), color: kGreen),
+        ]),
+      );
 
   Future<void> _decide(String b) async {
     final id = items[i]['id'] as String;
+    _reward(b);
     setState(() {
       i++;
+      pull.value = 0;
       card = GlobalKey<SwipeCardState>();
     });
     await widget.ledger.setBucket(id, b);
+    await _count();
   }
 
   Future<void> _undo() async {
@@ -905,8 +962,12 @@ class _ReviewState extends State<Review> {
     await widget.ledger.restore(r['id'] as String, r['bucket'], r['status']);
     setState(() {
       i--;
+      if (today > 0) today--;
+      combo = 0;
+      pull.value = 0;
       card = GlobalKey<SwipeCardState>();
     });
+    await _count();
   }
 
   List<Widget> get _actions => [if (i > 0) IconButton(onPressed: _undo, tooltip: 'Undo', icon: const Icon(Icons.undo))];
@@ -915,22 +976,25 @@ class _ReviewState extends State<Review> {
   Widget build(BuildContext context) {
     if (!loaded) return const Scaffold(body: Center(child: CircularProgressIndicator()));
     if (i >= items.length) {
-      return Scaffold(appBar: AppBar(title: const Text('Maybes'), actions: _actions), body: const Center(child: Text('All reviewed.')));
+      return Scaffold(appBar: AppBar(title: const Text('Maybes'), actions: _actions), body: Center(child: Text('Pile cleared. $today done today, $kept kept this round.', textAlign: TextAlign.center, style: GoogleFonts.fraunces(fontSize: 24))));
     }
     final r = items[i];
     return Scaffold(
       appBar: AppBar(title: Text('Maybe ${i + 1} of ${items.length}'), actions: _actions),
       body: Column(
         children: [
+          _scoreBar(),
           Expanded(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                for (var k = i + 2; k > i + 1; k--)
-                  if (k < items.length) Offstage(child: shot(items[k]['id'] as String)), // preload
-                if (i + 1 < items.length) shot(items[i + 1]['id'] as String),
-                SwipeCard(key: card, onDone: _decide, child: shot(r['id'] as String)),
-              ],
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 34, 20, 0),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (i + 2 < items.length) _under(i + 2, 2),
+                  if (i + 1 < items.length) _under(i + 1, 1),
+                  SwipeCard(key: card, pull: pull, onDone: _decide, child: shot(r['id'] as String)),
+                ],
+              ),
             ),
           ),
           Padding(
@@ -953,7 +1017,8 @@ class _ReviewState extends State<Review> {
 class SwipeCard extends StatefulWidget {
   final Widget child;
   final void Function(String) onDone;
-  const SwipeCard({super.key, required this.child, required this.onDone});
+  final ValueNotifier<double>? pull;
+  const SwipeCard({super.key, required this.child, required this.onDone, this.pull});
   @override
   State<SwipeCard> createState() => SwipeCardState();
 }
@@ -961,6 +1026,14 @@ class SwipeCard extends StatefulWidget {
 class SwipeCardState extends State<SwipeCard> with SingleTickerProviderStateMixin {
   late final AnimationController x = AnimationController.unbounded(vsync: this, value: 0);
   bool gone = false;
+
+  @override
+  void initState() {
+    super.initState();
+    x.addListener(() {
+      if (mounted) widget.pull?.value = x.value.abs() / (MediaQuery.of(context).size.width * 0.5);
+    });
+  }
 
   @override
   void dispose() {
@@ -1162,7 +1235,7 @@ class Detail extends StatelessWidget {
       appBar: AppBar(title: Text(_when(row['created']))),
       body: SafeArea(
         child: Column(children: [
-          Expanded(flex: 3, child: SizedBox(width: double.infinity, child: shot(id))),
+          Expanded(flex: 3, child: SizedBox(width: double.infinity, child: Hero(tag: id, child: shot(id)))),
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.all(16),
@@ -1240,6 +1313,13 @@ class Closing extends StatefulWidget {
 class _ClosingState extends State<Closing> {
   List<Opp>? all;
   String tab = 'Closing soon';
+  final scroll = ScrollController();
+
+  @override
+  void dispose() {
+    scroll.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -1253,6 +1333,10 @@ class _ClosingState extends State<Closing> {
   }
 
   Future<void> _mark(Opp o, String m) async {
+    if (m != 'dismissed') {
+      HapticFeedback.mediumImpact();
+      burst(context, count: m == 'applied' ? 90 : 30);
+    }
     await widget.ledger.db.insert('marks', {'id': o.id, 'mark': m}, conflictAlgorithm: ConflictAlgorithm.replace);
     await _load();
   }
@@ -1292,15 +1376,20 @@ class _ClosingState extends State<Closing> {
                 child: list.isEmpty
                     ? const Center(child: Text('Nothing here yet.'))
                     : ListView.builder(
+                        controller: scroll,
                         itemCount: list.length,
                         itemBuilder: (_, k) {
                           final o = list[k];
                           final days = o.due?.difference(DateUtils.dateOnly(DateTime.now())).inDays;
-                          return Card(
-                            margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                          return Tip(
+                            scroll: scroll,
+                            child: Card(
+                            elevation: 4,
+                            margin: const EdgeInsets.fromLTRB(12, 10, 12, 0),
                             child: Column(children: [
                               ListTile(
-                                leading: SizedBox(width: 48, height: 72, child: o.id.startsWith('link:') ? const Icon(Icons.link) : shot(o.id, fit: BoxFit.cover, w: 120, h: 200)),
+                                leading: SizedBox(width: 48, height: 72, child: o.id.startsWith('link:') ? const Icon(Icons.link) : Hero(tag: o.id, child: shot(o.id, fit: BoxFit.cover, w: 120, h: 200))),
+                                trailing: days == null || days < 0 ? null : Countdown(days),
                                 title: Text(o.title, maxLines: 2, overflow: TextOverflow.ellipsis),
                                 subtitle: Text('${o.due == null ? 'No date found' : '${o.due.toString().substring(0, 10)}  (${days == 0 ? 'today' : '$days days'})'}${o.link == null ? '' : '\n${o.link}'}${o.comment == null ? '' : '\nComment to get the link: ${o.comment}'}${o.warn.isEmpty ? '' : '\nCheck first: ${o.warn.join(', ')}'}'),
                                 onTap: () async {
@@ -1318,7 +1407,7 @@ class _ClosingState extends State<Closing> {
                               ]),
                               const SizedBox(height: 8),
                             ]),
-                          );
+                          ));
                         },
                       ),
               ),
