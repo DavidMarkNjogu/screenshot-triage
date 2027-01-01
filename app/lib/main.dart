@@ -20,6 +20,7 @@ import 'laptop.dart';
 import 'logic.dart';
 import 'pages.dart';
 import 'fun.dart';
+import 'search.dart';
 
 const kBuild = int.fromEnvironment('BUILD');
 
@@ -1237,7 +1238,7 @@ class Browse extends StatefulWidget {
 
 class _BrowseState extends State<Browse> {
   List<Map<String, Object?>> rows = [];
-  String term = '', bucket = 'toss';
+  String term = '', bucket = 'all';
   DateTime? day;
   TimeOfDay from = const TimeOfDay(hour: 0, minute: 0), to = const TimeOfDay(hour: 23, minute: 59);
   int req = 0;
@@ -1250,8 +1251,8 @@ class _BrowseState extends State<Browse> {
 
   Future<void> _load() async {
     final mine = ++req;
-    final where = <String>['text LIKE ?'];
-    final args = <Object>['%$term%'];
+    final where = <String>['1 = 1'];
+    final args = <Object>[];
     if (bucket != 'all') {
       where.add('bucket = ?');
       args.add(bucket);
@@ -1262,7 +1263,21 @@ class _BrowseState extends State<Browse> {
       args.add(DateTime(d.year, d.month, d.day, from.hour, from.minute).millisecondsSinceEpoch ~/ 1000);
       args.add(DateTime(d.year, d.month, d.day, to.hour, to.minute).millisecondsSinceEpoch ~/ 1000 + 60);
     }
-    final r = await widget.ledger.db.query('shots', where: where.join(' AND '), whereArgs: args, orderBy: 'created DESC', limit: 200);
+    final query = searchWords(term);
+    var r = await widget.ledger.db.query('shots', where: where.join(' AND '), whereArgs: args, orderBy: 'created DESC', limit: query.isEmpty ? 200 : null);
+    if (query.isNotEmpty) {
+      final hits = <(int, Map<String, Object?>)>[];
+      for (var k = 0; k < r.length; k++) {
+        if (k % 500 == 499) {
+          await Future<void>.delayed(Duration.zero); // stay responsive on a big ledger
+          if (!mounted || mine != req) return; // a newer keystroke took over
+        }
+        final score = searchScore(query, (r[k]['text'] as String?) ?? '');
+        if (score > 0) hits.add((score, r[k]));
+      }
+      hits.sort((a, b) => a.$1 != b.$1 ? b.$1 - a.$1 : ((b.$2['created'] as int?) ?? 0) - ((a.$2['created'] as int?) ?? 0));
+      r = [for (final h in hits.take(200)) h.$2];
+    }
     if (mounted && mine == req) setState(() => rows = r);
   }
 
@@ -1287,7 +1302,7 @@ class _BrowseState extends State<Browse> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: TextField(
-              decoration: const InputDecoration(labelText: 'Text in screenshot', prefixIcon: Icon(Icons.search)),
+              decoration: const InputDecoration(labelText: 'Any words you remember', prefixIcon: Icon(Icons.search)),
               onChanged: (v) {
                 term = v.trim();
                 _load();
